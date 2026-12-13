@@ -1,0 +1,10 @@
+# MULTIQC_CUSTOM_PHANTOMPEAKQUALTOOLS — README table pins r-base 3.5.1.
+# That build is old; if the solver cannot pair it with current r-* builds,
+# relax the pin (the script only needs Rscript + awk).
+name: r-ppq
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=3.5.1
+  - gawk=5.1

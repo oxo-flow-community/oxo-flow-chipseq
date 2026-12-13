@@ -68,7 +68,7 @@ memory = "6G"
 time_limit = "20h"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-2f48cc59b03027e31ead6d383fe1b8057785dd24:5d182f583f4696f4c4d9f3be93052811b383341f-0"
+conda = "envs/macs3-consensus.yaml"
 
 [[rules]]
 name = "macs3_consensus_narrow_multi"
@@ -107,7 +107,7 @@ memory = "6G"
 time_limit = "20h"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-2f48cc59b03027e31ead6d383fe1b8057785dd24:5d182f583f4696f4c4d9f3be93052811b383341f-0"
+conda = "envs/macs3-consensus.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus_multi"
@@ -137,7 +137,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/homer:4.11--pl526hc9558a2_3"
+conda = "envs/homer.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus_narrow_multi"
@@ -162,7 +162,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/homer:4.11--pl526hc9558a2_3"
+conda = "envs/homer.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks_multi"
@@ -185,7 +185,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "docker.io/library/ubuntu:20.04"
+conda = "envs/core.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks_narrow_multi"
@@ -208,7 +208,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "docker.io/library/ubuntu:20.04"
+conda = "envs/core.yaml"
 
 [[rules]]
 name = "subread_featurecounts_multi"
@@ -237,7 +237,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/subread:2.0.1--hed695b0_0"
+conda = "envs/subread.yaml"
 
 [[rules]]
 name = "subread_featurecounts_narrow_multi"
@@ -264,7 +264,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/subread:2.0.1--hed695b0_0"
+conda = "envs/subread.yaml"
 
 [[rules]]
 name = "deseq2_qc_multi"
@@ -307,7 +307,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0"
+conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "deseq2_qc_narrow_multi"
@@ -350,4 +350,4 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8849acf39a43cdd6c839a369a74c0adc823e2f91:ab110436faf952a33575c64dd74615a84011450b-0"
+conda = "envs/deseq2.yaml"

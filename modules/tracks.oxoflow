@@ -30,7 +30,7 @@ threads = 1
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bedtools:2.30.0--hc088bd4_0"
+conda = "envs/bedtools.yaml"
 
 [[rules]]
 name = "ucsc_bedgraphtobigwig"
@@ -49,7 +49,7 @@ threads = 1
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/ucsc-bedgraphtobigwig:445--h954228d_0"
+conda = "envs/bedgraphtobigwig.yaml"
 
 [[rules]]
 name = "deeptools_computematrix"
@@ -73,7 +73,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/deeptools:3.5.5--pyhdfd78af_0"
+conda = "envs/deeptools.yaml"
 
 [[rules]]
 name = "deeptools_plotprofile"
@@ -94,7 +94,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/deeptools:3.5.5--pyhdfd78af_0"
+conda = "envs/deeptools.yaml"
 
 [[rules]]
 name = "deeptools_plotheatmap"
@@ -115,7 +115,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/deeptools:3.5.5--pyhdfd78af_0"
+conda = "envs/deeptools.yaml"
 
 [[rules]]
 name = "deeptools_plotfingerprint"
@@ -142,7 +142,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/deeptools:3.5.5--pyhdfd78af_0"
+conda = "envs/deeptools.yaml"
 
 [[rules]]
 name = "khmer"
@@ -164,4 +164,4 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/khmer:3.0.0a3--py37haa7609a_2"
+conda = "envs/khmer.yaml"

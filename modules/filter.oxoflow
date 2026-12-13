@@ -35,7 +35,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-0560a8046fc82aa4338588eca29ff18edab2c5aa:5687a7da26983502d0a8a9a6b05ed727c740ddc4-0"
+conda = "envs/bamtools-samtools.yaml"
 
 [[rules]]
 name = "sort_name"
@@ -51,7 +51,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "bam_remove_orphans"
@@ -68,7 +68,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-57736af1eb98c01010848572c9fec9fff6ffaafd:402e865b8f6af2f3e58c6fc8d57127ff0144b2c7-0"
+conda = "envs/pysam.yaml"
 
 [[rules]]
 name = "sort_filter"
@@ -84,7 +84,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "index_filter"
@@ -100,7 +100,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "stats_filter"
@@ -121,7 +121,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "flagstat_filter"
@@ -141,7 +141,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "idxstats_filter"
@@ -161,7 +161,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "preseq"
@@ -184,7 +184,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/preseq:3.1.2--h445547b_2"
+conda = "envs/preseq.yaml"
 
 [[rules]]
 name = "picard_collectmultiplemetrics"
@@ -220,7 +220,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/picard:3.2.0--hdfd78af_0"
+conda = "envs/picard.yaml"
 
 [[rules]]
 name = "phantompeakqualtools"
@@ -254,7 +254,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "community.wave.seqera.io/library/phantompeakqualtools:1.2.2--f8026fe2526a5e18"
+conda = "envs/phantompeakqualtools.yaml"
 
 [[rules]]
 name = "multiqc_custom_phantompeakqualtools"
@@ -286,4 +286,4 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "community.wave.seqera.io/library/r-base:4.3.3--14bb33ac537aea22"
+conda = "envs/r-ppq.yaml"

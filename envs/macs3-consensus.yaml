@@ -1,0 +1,14 @@
+# MACS3_CONSENSUS — bedtools (sort/mergeBed) + macs3 + python
+# (scripts/macs3_merged_expand.py, stdlib) + R (scripts/plot_peak_intersect.r:
+# optparse + UpSetR).
+name: macs3-consensus
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bedtools=2.30.0
+  - macs3=3.0.1
+  - python=3.11
+  - r-base
+  - r-optparse
+  - r-upsetr

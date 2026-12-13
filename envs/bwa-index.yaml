@@ -1,0 +1,7 @@
+# README fidelity table pins bwa_index_build at 0.7.18 (only used with make_bwa_index; a freshly built index is self-consistent).
+name: bwa-index
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bwa=0.7.18

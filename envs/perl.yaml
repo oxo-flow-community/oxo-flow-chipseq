@@ -1,0 +1,6 @@
+name: perl
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - perl=5.26.2

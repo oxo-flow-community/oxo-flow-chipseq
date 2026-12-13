@@ -1,0 +1,7 @@
+# bioconda phantompeakqualtools=1.2.2 brings its own tested r-base + r-catools (caTools) + bioconductor-rsamtools stack; the table's r-base 3.5.1 is the upstream container's interpreter and is not co-solvable with current bioconda builds of the package.
+name: phantompeakqualtools
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - phantompeakqualtools=1.2.2

@@ -1,0 +1,7 @@
+# README fidelity table pins getchromsizes at samtools 1.20.
+name: samtools-1-20
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - samtools=1.20
