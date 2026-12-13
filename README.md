@@ -156,7 +156,7 @@ ported are listed with reasons.
 | DEEPTOOLS_PLOTPROFILE / DEEPTOOLS_PLOTHEATMAP | `deeptools_plotprofile` / `deeptools_plotheatmap` | deeptools 3.5.5 | identical |
 | DEEPTOOLS_PLOTFINGERPRINT | `deeptools_plotfingerprint` | deeptools 3.5.5 | identical (`--skipZeros --numberOfSamples 500000 --labels ip control`, paired bamfiles); control-only samples skipped like upstream |
 | KHMER_UNIQUEKMERS | `khmer` | khmer 3.0.0a3 | identical (`unique-kmers.py -k read_length -R report`, `grep ^number`); gated on `macs_gsize` being empty, same as upstream |
-| MACS2_CALLPEAK (nf-core) | `macs3_callpeak` | macs3 3.0.1 | identical flags (`--keep-dup all --broad --broad-cutoff 0.1`, conditional `--bdg --SPMR` on `save_macs_pileup`, gsize from khmer or config); treatment/control pairs map the upstream `ch_ip`/`ch_ip_control_bam` join — control-only samples are skipped via `optional = true`; gated on `narrow_peak=false`; pileup `.bdg` files moved to the macs3 dir when `save_macs_pileup=true` |
+| MACS2_CALLPEAK (nf-core) | `macs3_callpeak` | macs3 3.0.1 | identical flags (`--keep-dup all --broad --broad-cutoff 0.1`, conditional `--bdg --SPMR` on `save_macs_pileup`, gsize from khmer or config); treatment/control pairs map the upstream `ch_ip`/`ch_ip_control_bam` join — control-only samples are pruned from the DAG via `when = "wildcard.control != ''"`; gated on `narrow_peak=false`; pileup `.bdg` files moved to the macs3 dir when `save_macs_pileup=true` |
 | FRIP_SCORE | `frip_score` | bedtools 2.30.0, samtools 1.17 | identical (intersectBed `-c -f 0.20`, flagstat `mapped (` non-primary fraction); gated on `narrow_peak=false` |
 | MULTIQC_CUSTOM_PEAKS | `multiqc_custom_peaks` | bash, awk | identical (`wc -l` peak count, FRiP header concat); peak-count for control-only samples skipped like upstream; gated on `narrow_peak=false` |
 | HOMER_ANNOTATEPEAKS | `homer_annotatepeaks` | homer 4.11 | identical (`-gid -gtf -cpu`); gated on `narrow_peak=false` |
@@ -189,9 +189,10 @@ ported are listed with reasons.
   `[[pairs]]` in `main.oxoflow` (pair_id, experiment, control). `ip_ids`
   (samples that receive peak calling) must be kept in sync with `[[pairs]]`.
   Upstream runs MACS3/FRiP/plotFingerprint only for samples that have a
-  control; the port mirrors this exactly: per-pair rules whose `{control}`
-  input is empty for control-only samples are skipped at run time
-  (`optional = true`).
+  control; the port mirrors this exactly with the wildcard-scoped gate
+  `when = "wildcard.control != ''"` on every per-pair peak/QC rule, so
+  control-only samples never enter the peak DAG (an empty `{control}` binding
+  must never render an empty-sample path such as `.mLb.clN.sorted.bam`).
 - **Reference inputs**: upstream derives references from `--genome`/iGenomes
   (GTF2BED for gene body regions, blacklist check); this port consumes
   pre-built files (`fasta`, `gtf`, `gene_bed`, `chrom_sizes`, `blacklist`,

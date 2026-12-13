@@ -134,7 +134,7 @@ shell = """
 mkdir -p results/bwa/merged_library/deepTools/plotFingerprint
 plotFingerprint --skipZeros --numberOfSamples {config.fingerprint_bins} --labels {pair_id} {control} --bamfiles {input[0]} {input[1]} --plotFile {output[0]} --outRawCounts {output[1]} --outQualityMetrics {output[2]} --numberOfProcessors {threads}
 """
-when = "!config.skip_plot_fingerprint"
+when = "!config.skip_plot_fingerprint && wildcard.control != ''"
 depends_on = ["filter::flagstat_filter"]
 
 [rules.resources]
