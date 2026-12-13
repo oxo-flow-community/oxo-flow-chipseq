@@ -1,0 +1,7 @@
+# README fidelity table pins the sort/index/stats chains at samtools 1.17.
+name: samtools-1-17
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - samtools=1.17

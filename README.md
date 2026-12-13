@@ -79,16 +79,18 @@ threads and 36 GB (`chromap_align`, `chromap_index_build` included — see
 `modules/*.oxoflow` `[rules.resources]`). A default single-rule run peaks
 around 72 GB — scale the numbers down for small machines.
 
-**Tool delivery** — containers with pinned images. Every rule pins its
-biocontainers (or nf-core / Seqera Wave) image and the workflow runs with the
-**docker** backend, so you need Docker (or Singularity) installed.
+**Tool delivery** — pinned conda envs. Every rule points at an `envs/*.yaml`
+spec whose tool versions carry the fidelity table below (the version contract
+was previously expressed as biocontainers / nf-core / Seqera Wave container
+tags; container images are not used at runtime — you need conda/mamba
+installed, not Docker).
 
 ## Usage
 
 ```bash
 oxo-flow validate main.oxoflow
 oxo-flow dry-run main.oxoflow       # prints the 213-instance plan (154 run, 59 gated off)
-oxo-flow run main.oxoflow           # executes locally (docker backend)
+oxo-flow run main.oxoflow           # executes locally (conda backend)
 oxo-flow debug main.oxoflow         # show expanded commands
 ```
 
@@ -108,8 +110,8 @@ unchanged when all are off):
 | `make_bowtie2_index = true` | build the Bowtie2 index into `results/bowtie2/index` (requires `aligner = "bowtie2"`; then point `bowtie2_index` at it) |
 | `make_chromap_index = true` | build the Chromap index into `results/chromap/index/genome.index` (requires `aligner = "chromap"`; then point `chromap_index` at it) |
 
-The workflow runs with the **docker** backend (all tools pinned to the
-upstream container images). Replace the `test/fixtures` input paths in
+The workflow runs on the **conda** backend (all tools pinned to the
+fidelity-table versions via `envs/*.yaml`). Replace the `test/fixtures` input paths in
 `main.oxoflow` `[config]` with your own reads and references, and edit
 `[[pairs]]`/`ip_ids` (plus the `metadata_file` sample sheet for
 multi-antibody runs) to match your samplesheet. Results are written to

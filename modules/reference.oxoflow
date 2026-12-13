@@ -47,7 +47,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/perl:5.26.2"
+conda = "envs/perl.yaml"
 
 [[rules]]
 name = "blacklist_regions"
@@ -65,7 +65,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bedtools:2.30.0--hc088bd4_0"
+conda = "envs/bedtools.yaml"
 
 [[rules]]
 name = "star_genomegenerate"
@@ -93,7 +93,7 @@ threads = 12
 memory = "72G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-1fa26d1ce03c295fe2fdcf85831a92fbcbd7e8c2:59cdd445419f14abac76b31dd0d71217994cbcc9-0"
+conda = "envs/star.yaml"
 
 [[rules]]
 name = "getchromsizes"
@@ -126,7 +126,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.20.yaml"
 
 [[rules]]
 name = "bwa_index_build"
@@ -156,7 +156,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bwa:0.7.18--he4a0461_0"
+conda = "envs/bwa-index.yaml"
 
 [[rules]]
 name = "bowtie2_index_build"
@@ -188,7 +188,7 @@ threads = 12
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/bowtie2:2.5.2--py39h6fed5c7_0"
+conda = "envs/bowtie2.yaml"
 
 [[rules]]
 name = "chromap_index_build"
@@ -212,4 +212,4 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/chromap:0.2.6--hdcf5f25_0"
+conda = "envs/chromap.yaml"

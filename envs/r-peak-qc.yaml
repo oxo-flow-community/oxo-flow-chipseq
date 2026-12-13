@@ -1,0 +1,13 @@
+# PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS — scripts use optparse, ggplot2,
+# reshape2, scales. README table pins r-base 3.5.1; the libraries float to
+# builds compatible with it.
+name: r-peak-qc
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=3.5.1
+  - r-optparse
+  - r-ggplot2
+  - r-reshape2
+  - r-scales

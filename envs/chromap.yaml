@@ -1,0 +1,6 @@
+name: chromap
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - chromap=0.2.6

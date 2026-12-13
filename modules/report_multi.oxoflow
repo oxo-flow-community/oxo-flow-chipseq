@@ -55,7 +55,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/python:3.8.3"
+conda = "envs/python.yaml"
 
 [[rules]]
 name = "igv_narrow_multi"
@@ -96,7 +96,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/python:3.8.3"
+conda = "envs/python.yaml"
 
 [[rules]]
 name = "multiqc_multi"
@@ -132,7 +132,11 @@ depends_on = [
     "align::stats_align",
     "align::flagstat_align",
     "align::idxstats_align",
-    "align::star_align",
+    # NOT depends_on align::star_align: the STAR branch is gated off on the
+    # default path (aligner = "bwa"), and engines that prune downstream of
+    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
+    # not the STAR logs.
     "align::markduplicates",
     "align::stats_markdup",
     "align::flagstat_markdup",
@@ -149,7 +153,6 @@ depends_on = [
     # fingerprint/MQC instances; rule-level entries for the optional per-sample rules
     # would reach the skipping control instances and block the report.
     "consensus::subread_featurecounts_multi",
-    "consensus::deseq2_qc_multi",
 ]
 expand_inputs = [
     { pattern = "results/fastqc/zips/{pair_id}_1_fastqc.zip", variables = { pair_id = "config.pair_ids" } },
@@ -184,7 +187,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/multiqc:1.23--pyhdfd78af_0"
+conda = "envs/multiqc.yaml"
 
 [[rules]]
 name = "multiqc_narrow_multi"
@@ -217,7 +220,11 @@ depends_on = [
     "align::stats_align",
     "align::flagstat_align",
     "align::idxstats_align",
-    "align::star_align",
+    # NOT depends_on align::star_align: the STAR branch is gated off on the
+    # default path (aligner = "bwa"), and engines that prune downstream of
+    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
+    # not the STAR logs.
     "align::markduplicates",
     "align::stats_markdup",
     "align::flagstat_markdup",
@@ -232,7 +239,6 @@ depends_on = [
     "tracks::deeptools_plotprofile",
     # See multiqc_multi.
     "consensus::subread_featurecounts_narrow_multi",
-    "consensus::deseq2_qc_narrow_multi",
 ]
 expand_inputs = [
     { pattern = "results/fastqc/zips/{pair_id}_1_fastqc.zip", variables = { pair_id = "config.pair_ids" } },
@@ -267,4 +273,4 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/multiqc:1.23--pyhdfd78af_0"
+conda = "envs/multiqc.yaml"

@@ -52,7 +52,7 @@ threads = 12
 memory = "72G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-fe8faa35dbf6dc65a0f7f5d4ea12e31a79f73e40:1bd8542a8a0b42e0981337910954371d0230828e-0"
+conda = "envs/bwa-mem.yaml"
 
 [[rules]]
 name = "star_align"
@@ -94,7 +94,7 @@ threads = 12
 memory = "72G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/star:2.6.1d--0"
+conda = "envs/star.yaml"
 
 [[rules]]
 name = "bowtie2_align"
@@ -142,7 +142,7 @@ threads = 12
 memory = "72G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-ac74a7f02cebcfcc07d8e8d1d750af9c83b4d45a:f70b31a2db15c023d641c32f433fb02cd04df5a6-0"
+conda = "envs/bowtie2-samtools.yaml"
 
 [[rules]]
 name = "chromap_align"
@@ -180,7 +180,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-1f09f39f20b1c4ee36581dc81cc323c70e661633:6500f0fa0c9536821177168555632d9811670937-0"
+conda = "envs/chromap-samtools.yaml"
 
 [[rules]]
 name = "sort_align"
@@ -196,7 +196,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "index_align"
@@ -212,7 +212,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "stats_align"
@@ -233,7 +233,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "flagstat_align"
@@ -253,7 +253,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "idxstats_align"
@@ -273,7 +273,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "mergesamfiles"
@@ -294,7 +294,7 @@ threads = 1
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/picard:3.2.0--hdfd78af_0"
+conda = "envs/picard.yaml"
 
 [[rules]]
 name = "markduplicates"
@@ -322,7 +322,7 @@ threads = 1
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/picard:3.2.0--hdfd78af_0"
+conda = "envs/picard-samtools.yaml"
 
 [[rules]]
 name = "index_markdup"
@@ -338,7 +338,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "stats_markdup"
@@ -359,7 +359,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "flagstat_markdup"
@@ -379,7 +379,7 @@ threads = 2
 memory = "12G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"
 
 [[rules]]
 name = "idxstats_markdup"
@@ -399,4 +399,4 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/samtools:1.20--h50ea8bc_0"
+conda = "envs/samtools-1.17.yaml"

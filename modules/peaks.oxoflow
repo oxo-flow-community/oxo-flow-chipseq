@@ -50,7 +50,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/macs3:3.0.1--py311h0152c62_3"
+conda = "envs/macs3.yaml"
 
 [[rules]]
 name = "macs3_callpeak_narrow"
@@ -87,7 +87,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/macs3:3.0.1--py311h0152c62_3"
+conda = "envs/macs3.yaml"
 
 [[rules]]
 name = "frip_score"
@@ -113,7 +113,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8186960447c5cb2faa697666dc1e6d919ad23f3e:3127fcae6b6bdaf8181e21a26ae61231030a9fcb-0"
+conda = "envs/bedtools-samtools.yaml"
 
 [[rules]]
 name = "frip_score_narrow"
@@ -139,7 +139,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-8186960447c5cb2faa697666dc1e6d919ad23f3e:3127fcae6b6bdaf8181e21a26ae61231030a9fcb-0"
+conda = "envs/bedtools-samtools.yaml"
 
 [[rules]]
 name = "multiqc_custom_peaks"
@@ -170,7 +170,7 @@ memory = "6G"
 [rules.environment]
 # nf-core/ubuntu was retired from Docker Hub (live: registry 'denied'
 # on pull); the library base is what the repo uses for shell-only rules.
-docker = "docker.io/library/ubuntu:20.04"
+conda = "envs/core.yaml"
 
 [[rules]]
 name = "multiqc_custom_peaks_narrow"
@@ -199,7 +199,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "docker.io/library/ubuntu:20.04"
+conda = "envs/core.yaml"
 
 [[rules]]
 name = "homer_annotatepeaks"
@@ -222,7 +222,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/homer:4.11--pl526hc9558a2_3"
+conda = "envs/homer.yaml"
 
 [[rules]]
 name = "homer_annotatepeaks_narrow"
@@ -245,7 +245,7 @@ threads = 6
 memory = "36G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/homer:4.11--pl526hc9558a2_3"
+conda = "envs/homer.yaml"
 
 [[rules]]
 name = "plot_macs3_qc"
@@ -273,7 +273,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-ad9dd5f398966bf899ae05f8e7c54d0fb10cdfa7:05678da05b8e5a7a5130e90a9f9a6c585b965afa-0"
+conda = "envs/r-peak-qc.yaml"
 
 [[rules]]
 name = "plot_macs3_qc_narrow"
@@ -298,7 +298,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-ad9dd5f398966bf899ae05f8e7c54d0fb10cdfa7:05678da05b8e5a7a5130e90a9f9a6c585b965afa-0"
+conda = "envs/r-peak-qc.yaml"
 
 [[rules]]
 name = "plot_homer_annotatepeaks"
@@ -326,7 +326,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-ad9dd5f398966bf899ae05f8e7c54d0fb10cdfa7:05678da05b8e5a7a5130e90a9f9a6c585b965afa-0"
+conda = "envs/r-peak-qc.yaml"
 
 [[rules]]
 name = "plot_homer_annotatepeaks_narrow"
@@ -354,4 +354,4 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-docker = "quay.io/biocontainers/mulled-v2-ad9dd5f398966bf899ae05f8e7c54d0fb10cdfa7:05678da05b8e5a7a5130e90a9f9a6c585b965afa-0"
+conda = "envs/r-peak-qc.yaml"

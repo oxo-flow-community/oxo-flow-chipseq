@@ -1,0 +1,19 @@
+# MultiQC 1.23 (README fidelity table). Interpreter pinned to the era the
+# upstream container ships. The container's chromeless stack is reproduced
+# with plotly 5 + kaleido 0.2.1 (pip): the repo's multiqc_config.yml sets
+# export_plots: true, and kaleido >=1 (conda python-kaleido, the only conda
+# packaging left) refuses to render without a Chrome browser
+# (ChromeNotFoundError, live run 2026-12-13); kaleido 0.2.1 bundles its own
+# renderer. kaleido=0.2.1 no longer exists on conda-forge, hence the pip
+# section.
+name: multiqc
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.9
+  - multiqc=1.23
+  - plotly<6
+  - pip
+  - pip:
+      - kaleido==0.2.1

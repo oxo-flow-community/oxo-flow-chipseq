@@ -1,0 +1,8 @@
+# MACS3 3.0.1 ships as python 3.11 builds on bioconda; interpreter pinned accordingly.
+name: macs3
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - macs3=3.0.1
