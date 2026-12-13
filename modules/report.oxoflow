@@ -41,7 +41,7 @@ mv igv_session.xml igv_files_orig.txt results/igv/broad_peak/
 """
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
-# control callpeak instances, which skip (optional, empty {control}) and would block this rule.
+# control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus (its outputs are file inputs above).
 depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus"]
 expand_inputs = [
@@ -225,7 +225,7 @@ depends_on = [
     "tracks::deeptools_plotprofile",
     # The plotFingerprint/MQC expand_inputs below already edge to the IP instances; rule-level
     # entries for deeptools_plotfingerprint / multiqc_custom_peaks would reach the control
-    # instances, which skip (optional, empty {control}) and would block the whole report.
+    # instances, which are pruned from the DAG (wildcard.control == '') and block the report.
     "consensus::subread_featurecounts",
 ]
 expand_inputs = [

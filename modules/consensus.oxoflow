@@ -46,8 +46,8 @@ printf "%s\\t%s\\n" "{config.antibody}.consensus_peaks.bed" "$CONS/{config.antib
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
 # No depends_on: the ip_ids-scoped expand_inputs below already edges to the IP callpeak
 # instances. A rule-level depends_on would also edge to the control samples, whose
-# callpeak instances skip (optional, empty {control}) and then block this rule — and,
-# via skipped-no-output propagation, the whole consensus/quantification/report tail.
+# callpeak instances are pruned from the DAG (wildcard.control == '') and then block
+# this rule — and, via skipped-no-output propagation, the whole consensus tail.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
 ]

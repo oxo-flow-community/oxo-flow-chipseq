@@ -55,8 +55,9 @@ read_length = 75
 # Sample metadata. pair_ids MUST be kept in sync with [[pairs]] (the oxo-flow
 # analogue of the nf-core samplesheet meta.id column). ip_ids lists the samples
 # that get peak calling — upstream only runs MACS3 for samples that have a
-# control; the port mirrors this with per-pair rules whose {control} input is
-# empty for control-only samples and skipped via `optional = true`.
+# control; the port mirrors this with `when = "wildcard.control != ''"` on the
+# per-pair peak/QC rules, so control-only samples (empty control) are pruned
+# from the peak DAG instead of rendering an empty-sample {control} path.
 pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]
 ip_ids = ["S1_REP1", "S1_REP2"]
 antibody = "H3K4me3"
