@@ -29,6 +29,9 @@ when = "config.aligner == 'bwa'"
 depends_on = ["reference::bwa_index_build"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwa_mem.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 # Resolve the index prefix INSIDE the configured index directory: a
 # tree-wide `find -name "*.amb"` breaks when the fixture index and a
 # freshly built one coexist (two prefixes land in $INDEX -> bwa prints
@@ -44,7 +47,7 @@ mkdir -p results/bwa/library
 # the pinned biocontainers image ships a samtools old enough that
 # `sort -F` and `--threads` do not exist (live: 'sort: invalid option
 # -- F'); view -F + sort -@ work on every supported version.
-bwa mem $BWA_ARGS -R "$RG" -t {effective_threads} $INDEX {input[0]} {input[1]} | samtools view -F 0x0100 -b | samtools sort -O BAM -@ {effective_threads} -o {output[0]} -
+bwa mem $BWA_ARGS -R "$RG" -t {effective_threads} $INDEX {input[0]} {input[1]} | samtools view -F 0x0100 -b | samtools sort -O BAM -@ {effective_threads} -T "$SCRATCH/sort" -o {output[0]} -
 """
 
 [rules.resources]
@@ -64,12 +67,16 @@ input = [
 ]
 output = [
     "results/bwa/library/{pair_id}.{library}.bam",
-    "results/bwa/library/log/{pair_id}.Log.final.out",
-    "results/bwa/library/log/{pair_id}.Log.out",
-    "results/bwa/library/log/{pair_id}.Log.progress.out",
-    "results/bwa/library/log/{pair_id}.SJ.out.tab",
+    "results/bwa/library/log/{pair_id}.{library}.Log.final.out",
+    "results/bwa/library/log/{pair_id}.{library}.Log.out",
+    "results/bwa/library/log/{pair_id}.{library}.Log.progress.out",
+    "results/bwa/library/log/{pair_id}.{library}.SJ.out.tab",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 # Faithful port of the 2.1.0 STAR_ALIGN module: no ext.args, so STAR runs
 # with its defaults (no --alignIntronMax / --alignEndsType, unlike the BWA
 # branch); --outSAMtype BAM Unsorted is appended by the module. The RG line
@@ -77,14 +84,21 @@ shell = """
 RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}'"
 [ -n "{config.seq_center}" ] && RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}' 'CN:{config.seq_center}'"
 mkdir -p results/bwa/library/log
-STAR --genomeDir {config.star_index} --readFilesIn {input[0]} {input[1]} --runThreadN {threads} --outFileNamePrefix {pair_id}. --outSAMtype BAM Unsorted $RG
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}
+STAR --genomeDir {config.star_index} --readFilesIn {input[0]} {input[1]} --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted $RG
 # STAR_ALIGN emits Aligned.out.bam under its workdir; renaming to the
 # .Lb.bam name keeps the whole downstream chain (sort/merge/markdup/peaks)
 # shared with the BWA branch. The logs are published for MultiQC, which
 # auto-discovers *Log.final.out in the results/ scan (upstream feeds them
-# to MultiQC directly).
-mv {pair_id}.Aligned.out.bam {output[0]}
-mv {pair_id}.Log.final.out {pair_id}.Log.out {pair_id}.Log.progress.out {pair_id}.SJ.out.tab results/bwa/library/log/
+# to MultiQC directly). Log names are keyed by {library} because STAR_ALIGN
+# fans out per (pair_id, library); unkeyed logs would collide across
+# concurrent library instances.
+for f in {pair_id}.{library}.Aligned.out.bam {pair_id}.{library}.Log.final.out {pair_id}.{library}.Log.out {pair_id}.{library}.Log.progress.out {pair_id}.{library}.SJ.out.tab; do
+    [ -f "$SCRATCH/$f" ] || { echo "[chipseq] star_align did not produce $f" >&2; exit 1; }
+done
+[ -s "$SCRATCH/{pair_id}.{library}.Aligned.out.bam" ] || { echo "[chipseq] star_align produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.{library}.Aligned.out.bam" {output[0]}
+mv "$SCRATCH/{pair_id}.{library}.Log.final.out" "$SCRATCH/{pair_id}.{library}.Log.out" "$SCRATCH/{pair_id}.{library}.Log.progress.out" "$SCRATCH/{pair_id}.{library}.SJ.out.tab" results/bwa/library/log/
 """
 when = "config.aligner == 'star'"
 depends_on = ["reference::star_genomegenerate"]
@@ -156,6 +170,9 @@ input = [
 output = ["results/bwa/library/{pair_id}.{library}.bam"]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/chromap_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 # Faithful port of the 2.1.0 CHROMAP_CHROMAP module with the chipseq
 # ext.args ('-l 2000 --low-mem --SAM') and ext.prefix ('{meta.id}.Lb'):
 # chromap emits SAM, then samtools addreplacerg tags the read-group line
@@ -164,13 +181,13 @@ set -euo pipefail
 # barcodes/whitelist/chr-order inputs are empty upstream ([]), so no
 # -b/--barcode-whitelist/--chr-order flags appear.
 mkdir -p results/bwa/library
+rm -f {output[0]}
 SM_ID=`echo {pair_id} | sed 's/_T[0-9][0-9]*$//'`
 RG="@RG\\tID:{pair_id}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}\\tPU:1"
 [ -n "{config.seq_center}" ] && RG="@RG\\tID:{pair_id}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}\\tPU:1\\tCN:{config.seq_center}"
-chromap -l 2000 --low-mem --SAM -t {effective_threads} -x {config.chromap_index} -r {config.fasta} -1 {input[0]} -2 {input[1]} -o {pair_id}.Lb.sam
-samtools addreplacerg -r "$RG" -o {pair_id}.Lb.rg.sam {pair_id}.Lb.sam
-samtools view -@ {effective_threads} -bh -o {output[0]} {pair_id}.Lb.rg.sam
-rm {pair_id}.Lb.rg.sam {pair_id}.Lb.sam
+chromap -l 2000 --low-mem --SAM -t {effective_threads} -x {config.chromap_index} -r {config.fasta} -1 {input[0]} -2 {input[1]} -o "$SCRATCH/{pair_id}.Lb.sam"
+samtools addreplacerg -r "$RG" -o "$SCRATCH/{pair_id}.Lb.rg.sam" "$SCRATCH/{pair_id}.Lb.sam"
+samtools view -@ {effective_threads} -bh -o {output[0]} "$SCRATCH/{pair_id}.Lb.rg.sam"
 """
 when = "config.aligner == 'chromap'"
 depends_on = ["reference::chromap_index_build"]
@@ -188,7 +205,12 @@ description = "Coordinate-sort aligned BAM (nf-core/samtools/sort; per-library w
 input = ["results/bwa/library/{pair_id}.{library}.bam", "{config.fasta}"]
 output = ["results/bwa/library/{pair_id}.{library}.sorted.bam"]
 shell = """
-samtools cat --threads {threads} {input[0]} | samtools sort -T {pair_id}.{library}.sorted --threads {threads} -o {output[0]} -
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+samtools cat --threads {threads} {input[0]} | samtools sort -T "$SCRATCH/sort" --threads {threads} -o {output[0]} -
 """
 
 [rules.resources]
@@ -278,15 +300,27 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "mergesamfiles"
 description = "Merge per-library BAMs with Picard MergeSamFiles (nf-core/picard/mergesamfiles; gathers every {library} — single-library default merges the one .Lb.sorted.bam)"
+# The expand_inputs wildcard is deliberately named `{lib}`, not `{library}`:
+# `{library}` is the [[values]] table that fans out the per-library alignment
+# chain, and reusing that name here would also instantiate this aggregation
+# rule once per library (all instances racing on the same mLb output; lint
+# SCI-AGG-RACE). With `{lib}` the rule stays one instance per pair_id and
+# gathers every library's sorted BAM into one --INPUT list.
 expand_inputs = [
-    { pattern = "results/bwa/library/{pair_id}.{library}.sorted.bam", variables = { library = "config.library_ids" } }
+    { pattern = "results/bwa/library/{pair_id}.{lib}.sorted.bam", variables = { lib = "config.library_ids" } }
 ]
 input = []
 output = ["results/bwa/merged_library/{pair_id}.mLb.sorted.bam"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/mergesamfiles.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
 mkdir -p results/bwa/merged_library
-picard -Xmx${XMX}M MergeSamFiles --SORT_ORDER coordinate --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp $(for f in {input}; do echo "--INPUT $f "; done) --OUTPUT {output[0]}
+rm -f {output[0]}
+picard -Xmx${XMX}M MergeSamFiles --SORT_ORDER coordinate --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" $(for f in {input}; do echo "--INPUT $f "; done) --OUTPUT "$SCRATCH/{pair_id}.mLb.sorted.bam"
+[ -s "$SCRATCH/{pair_id}.mLb.sorted.bam" ] || { echo "[chipseq] mergesamfiles produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.mLb.sorted.bam" {output[0]}
 """
 
 [rules.resources]
@@ -309,12 +343,20 @@ output = [
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/markduplicates.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 # The heap is 80% of the machine's RAM, not of the declared HPC label:
 # the upstream 36G label rendered Xmx28G, which the container cgroup
 # (physical RAM) kills instantly (live: exit 137 on a 3.7G box).
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
 mkdir -p results/bwa/merged_library/picard_metrics
-picard -Xmx${XMX}M MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp --INPUT {input[0]} --OUTPUT {output[0]} --REFERENCE_SEQUENCE {config.fasta} --METRICS_FILE {output[1]}
+rm -f {output[0]} {output[1]}
+picard -Xmx${XMX}M MarkDuplicates --ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT {input[0]} --OUTPUT "$SCRATCH/{pair_id}.mLb.mkD.sorted.bam" --REFERENCE_SEQUENCE {config.fasta} --METRICS_FILE "$SCRATCH/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt"
+[ -s "$SCRATCH/{pair_id}.mLb.mkD.sorted.bam" ] || { echo "[chipseq] markduplicates produced an empty BAM" >&2; exit 1; }
+[ -s "$SCRATCH/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt" ] || { echo "[chipseq] markduplicates produced empty metrics" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.mLb.mkD.sorted.bam" {output[0]}
+mv "$SCRATCH/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt" {output[1]}
 """
 
 [rules.resources]

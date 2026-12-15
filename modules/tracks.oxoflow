@@ -19,10 +19,20 @@ output = [
     "results/bwa/merged_library/bigwig/scale/{pair_id}.mLB.clN.scale_factor.txt",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_genomecov.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/bigwig/scale
-SCALE_FACTOR=$(grep '[0-9] mapped (' {input[1]} | awk '{print 1000000/$1}')
-echo $SCALE_FACTOR > {output[1]}
-bedtools genomecov -ibam {input[0]} -bg -scale $SCALE_FACTOR -pc | sort -T '.' -k1,1 -k2,2n > {output[0]}
+rm -f {output[0]} {output[1]}
+SCALE_FACTOR=$(grep '[0-9] mapped (' {input[1]} | awk '{print 1000000/$1}' || true)
+[ -n "$SCALE_FACTOR" ] || { echo "[chipseq] bedtools_genomecov: no mapped-read count in {input[1]}" >&2; exit 1; }
+echo "$SCALE_FACTOR" > "$SCRATCH/scale_factor.txt"
+[ -s "$SCRATCH/scale_factor.txt" ] || { echo "[chipseq] bedtools_genomecov produced an empty scale factor" >&2; exit 1; }
+bedtools genomecov -ibam {input[0]} -bg -scale "$SCALE_FACTOR" -pc | sort -T "$SCRATCH" -k1,1 -k2,2n > "$SCRATCH/bedgraph"
+[ -s "$SCRATCH/bedgraph" ] || { echo "[chipseq] bedtools_genomecov produced an empty bedGraph" >&2; exit 1; }
+mv "$SCRATCH/bedgraph" {output[0]}
+mv "$SCRATCH/scale_factor.txt" {output[1]}
 """
 
 [rules.resources]

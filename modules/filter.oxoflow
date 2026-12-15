@@ -16,6 +16,10 @@ input = [
 ]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bamtools_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 FILTER_ARGS="-F 0x004 -F 0x0008 -f 0x001"
 [ {config.keep_dups} = true ] || FILTER_ARGS="$FILTER_ARGS -F 0x0400"
 [ {config.keep_multi_map} = true ] || FILTER_ARGS="$FILTER_ARGS -q 1"
@@ -23,11 +27,14 @@ FILTER_ARGS="-F 0x004 -F 0x0008 -f 0x001"
 # uses -U (live: -L alone inverted the filter — ~9800 reads shrank to 19,
 # macs3 had no treatment fragments left, and every downstream rule failed).
 if [ -n "{config.blacklist}" ]; then
-    samtools view $FILTER_ARGS -L {config.blacklist} -U tmp.{pair_id}.filtered.bam -b {input[0]} > /dev/null
+    samtools view $FILTER_ARGS -L {config.blacklist} -U "$SCRATCH/filtered.bam" -b {input[0]} > /dev/null
 else
-    samtools view $FILTER_ARGS -b {input[0]} > tmp.{pair_id}.filtered.bam
+    samtools view $FILTER_ARGS -b {input[0]} > "$SCRATCH/filtered.bam"
 fi
-bamtools filter -in tmp.{pair_id}.filtered.bam -out {output[0]} -script assets/bamtools_filter_pe.json
+rm -f {output[0]}
+bamtools filter -in "$SCRATCH/filtered.bam" -out "$SCRATCH/filtered.out.bam" -script assets/bamtools_filter_pe.json
+[ -s "$SCRATCH/filtered.out.bam" ] || { echo "[chipseq] bamtools_filter produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/filtered.out.bam" {output[0]}
 """
 
 [rules.resources]
@@ -43,7 +50,12 @@ description = "Name-sort filtered BAM (nf-core/samtools/sort)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
 shell = """
-samtools cat --threads {threads} {input[0]} | samtools sort -n -T {pair_id}.mLb.flT.name_sorted --threads {threads} -o {output[0]} -
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_name.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+samtools cat --threads {threads} {input[0]} | samtools sort -n -T "$SCRATCH/sort" --threads {threads} -o {output[0]} -
 """
 
 [rules.resources]
@@ -59,8 +71,15 @@ description = "Remove orphan reads with bampe_rm_orphan.py (local nf-core/chipse
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam"]
 shell = """
-samtools sort -n -@ {threads} -o {pair_id}.mLb.clN.name.sorted.bam -T {pair_id}.mLb.clN.name.sorted {input[0]}
-python3 scripts/bampe_rm_orphan.py {pair_id}.mLb.clN.name.sorted.bam {output[0]} --only_fr_pairs
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bam_remove_orphans.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+samtools sort -n -@ {threads} -o "$SCRATCH/{pair_id}.mLb.clN.name.sorted.bam" -T "$SCRATCH/sort" {input[0]}
+python3 scripts/bampe_rm_orphan.py "$SCRATCH/{pair_id}.mLb.clN.name.sorted.bam" "$SCRATCH/{pair_id}.mLb.clN.bam" --only_fr_pairs
+[ -s "$SCRATCH/{pair_id}.mLb.clN.bam" ] || { echo "[chipseq] bam_remove_orphans produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.mLb.clN.bam" {output[0]}
 """
 
 [rules.resources]
@@ -76,7 +95,12 @@ description = "Coordinate-sort filtered BAM (nf-core/samtools/sort)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam"]
 shell = """
-samtools cat --threads {threads} {input[0]} | samtools sort -T {pair_id}.mLb.clN.sorted --threads {threads} -o {output[0]} -
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+samtools cat --threads {threads} {input[0]} | samtools sort -T "$SCRATCH/sort" --threads {threads} -o {output[0]} -
 """
 
 [rules.resources]
@@ -208,10 +232,18 @@ output = [
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.read_length_histogram.pdf",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collectmultiplemetrics.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
-picard -Xmx${XMX}M CollectMultipleMetrics --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp --INPUT {input[0]} --OUTPUT {pair_id}.mLb.clN.sorted.CollectMultipleMetrics --REFERENCE_SEQUENCE {config.fasta}
 mkdir -p results/bwa/merged_library/picard_metrics
-mv {pair_id}.mLb.clN.sorted.CollectMultipleMetrics.* results/bwa/merged_library/picard_metrics/
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]} {output[8]} {output[9]}
+picard -Xmx${XMX}M CollectMultipleMetrics --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT {input[0]} --OUTPUT "$SCRATCH/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics" --REFERENCE_SEQUENCE {config.fasta}
+for ext in alignment_summary_metrics insert_size_metrics quality_distribution_metrics quality_by_cycle_metrics base_distribution_by_cycle_metrics quality_distribution.pdf base_distribution_by_cycle.pdf quality_by_cycle.pdf insert_size_histogram.pdf read_length_histogram.pdf; do
+    f="{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.$ext"
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] picard_collectmultiplemetrics did not produce $f" >&2; exit 1; }
+    mv "$SCRATCH/$f" results/bwa/merged_library/picard_metrics/
+done
 """
 when = "!config.skip_picard_metrics"
 
@@ -232,20 +264,28 @@ output = [
     "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.Rdata",
 ]
 shell = """
-RUN_SPP=`which run_spp.R`
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/phantompeakqualtools.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+RUN_SPP=$(command -v run_spp.R || true)
+[ -n "$RUN_SPP" ] || { echo "[chipseq] run_spp.R not found in PATH" >&2; exit 1; }
 mkdir -p results/bwa/merged_library/phantompeakqualtools
+rm -f {output[0]} {output[1]} {output[2]}
 # The container's default temp location is not writable by the mapped
 # user (live: 'Fatal error: cannot create R_TempDir') — point R at the
-# mounted workdir instead.
-mkdir -p tmp
-export TMPDIR=$PWD/tmp
+# per-rule scratch directory (outside the repo tree) instead.
 # The R code is single-quoted and the script path travels via the
 # environment: TOML's \" is a literal quote character, so a
 # double-quoted R expression with a nested $VAR loses its quotes at
 # the shell layer (live: 'Error: unexpected '/' in "source(/"').
-export RUN_SPP=$RUN_SPP
-Rscript --max-ppsize=500000 -e 'library(caTools); source(Sys.getenv("RUN_SPP"))' -c="{input[0]}" -savp="{pair_id}.spp.pdf" -savd="{pair_id}.spp.Rdata" -out="{pair_id}.spp.out" -p={threads}
-mv {pair_id}.spp.pdf {pair_id}.spp.Rdata {pair_id}.spp.out results/bwa/merged_library/phantompeakqualtools/
+export RUN_SPP
+Rscript --max-ppsize=500000 -e 'library(caTools); source(Sys.getenv("RUN_SPP"))' -c="{input[0]}" -savp="$SCRATCH/{pair_id}.spp.pdf" -savd="$SCRATCH/{pair_id}.spp.Rdata" -out="$SCRATCH/{pair_id}.spp.out" -p={threads}
+for ext in spp.out spp.pdf spp.Rdata; do
+    f="{pair_id}.$ext"
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] phantompeakqualtools did not produce $f" >&2; exit 1; }
+    mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
+done
 """
 when = "!config.skip_spp"
 
@@ -272,12 +312,20 @@ output = [
     "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp_rsc_mqc.tsv",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_custom_phantompeakqualtools.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/phantompeakqualtools
-cp assets/multiqc/spp_correlation_header.txt {pair_id}.spp_correlation_mqc.tsv
-Rscript --max-ppsize=500000 -e "load('{input[1]}'); write.table(crosscorr\\$cross.correlation, file='{pair_id}.spp_correlation_mqc.tsv', sep=',', quote=FALSE, row.names=FALSE, col.names=FALSE, append=TRUE)"
-awk -v OFS='\\t' '{print "{pair_id}", $9}' {input[0]} | cat assets/multiqc/spp_nsc_header.txt - > {pair_id}.spp_nsc_mqc.tsv
-awk -v OFS='\\t' '{print "{pair_id}", $10}' {input[0]} | cat assets/multiqc/spp_rsc_header.txt - > {pair_id}.spp_rsc_mqc.tsv
-mv {pair_id}.spp_correlation_mqc.tsv {pair_id}.spp_nsc_mqc.tsv {pair_id}.spp_rsc_mqc.tsv results/bwa/merged_library/phantompeakqualtools/
+rm -f {output[0]} {output[1]} {output[2]}
+cp assets/multiqc/spp_correlation_header.txt "$SCRATCH/{pair_id}.spp_correlation_mqc.tsv"
+Rscript --max-ppsize=500000 -e "load('{input[1]}'); write.table(crosscorr\\$cross.correlation, file='$SCRATCH/{pair_id}.spp_correlation_mqc.tsv', sep=',', quote=FALSE, row.names=FALSE, col.names=FALSE, append=TRUE)"
+awk -v OFS='\\t' '{print "{pair_id}", $9}' {input[0]} | cat assets/multiqc/spp_nsc_header.txt - > "$SCRATCH/{pair_id}.spp_nsc_mqc.tsv"
+awk -v OFS='\\t' '{print "{pair_id}", $10}' {input[0]} | cat assets/multiqc/spp_rsc_header.txt - > "$SCRATCH/{pair_id}.spp_rsc_mqc.tsv"
+for f in {pair_id}.spp_correlation_mqc.tsv {pair_id}.spp_nsc_mqc.tsv {pair_id}.spp_rsc_mqc.tsv; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_custom_phantompeakqualtools did not produce $f" >&2; exit 1; }
+    mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
+done
 """
 when = "!config.skip_spp"
 

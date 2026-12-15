@@ -29,10 +29,11 @@ output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.antibody.txt",
 ]
 shell = """
+set -euo pipefail
 CONS=results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}
 NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.broadPeak||' | tr '\\n' ',' | sed 's|,$||')
 mkdir -p $CONS
-sort -T '.' -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{config.antibody}.consensus_peaks.txt
+sort -T "${TMPDIR:-/tmp}" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{config.antibody}.consensus_peaks.txt
 python3 scripts/macs3_merged_expand.py $CONS/{config.antibody}.consensus_peaks.txt $NAMES $CONS/{config.antibody}.consensus_peaks.boolean.txt --min_replicates {config.min_reps_consensus}
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' $CONS/{config.antibody}.consensus_peaks.boolean.txt > $CONS/{config.antibody}.consensus_peaks.bed
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > $CONS/{config.antibody}.consensus_peaks.saf
@@ -74,12 +75,13 @@ output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.antibody.txt",
 ]
 shell = """
+set -euo pipefail
 CONS=results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}
 NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.narrowPeak||' | tr '\\n' ',' | sed 's|,$||')
 mkdir -p $CONS
 # narrowPeak has 10 columns; upstream merges 2..10 with collapse x9 and
 # tells macs3_merged_expand.py it is a narrowPeak file.
-sort -T '.' -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{config.antibody}.consensus_peaks.txt
+sort -T "${TMPDIR:-/tmp}" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{config.antibody}.consensus_peaks.txt
 python3 scripts/macs3_merged_expand.py $CONS/{config.antibody}.consensus_peaks.txt $NAMES $CONS/{config.antibody}.consensus_peaks.boolean.txt --min_replicates {config.min_reps_consensus} --is_narrow_peak
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' $CONS/{config.antibody}.consensus_peaks.boolean.txt > $CONS/{config.antibody}.consensus_peaks.bed
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > $CONS/{config.antibody}.consensus_peaks.saf
@@ -152,8 +154,15 @@ input = [
 ]
 output = ["results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.annotatePeaks.txt"]
 shell = """
-cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -T '.' -k1,1 -k2,2n"}' | cut -f6- > tmp.txt
-paste {input[0]} tmp.txt > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/annotate_boolean_peaks.{config.antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -k1,1 -k2,2n"}' | cut -f6- > "$SCRATCH/sorted.txt"
+paste {input[0]} "$SCRATCH/sorted.txt" > "$SCRATCH/annotated.txt"
+[ -s "$SCRATCH/annotated.txt" ] || { echo "[chipseq] annotate_boolean_peaks produced an empty output" >&2; exit 1; }
+mv "$SCRATCH/annotated.txt" {output[0]}
 """
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && !config.skip_peak_annotation && (config.multiple_groups || config.replicates_exist)"
 
@@ -173,8 +182,15 @@ input = [
 ]
 output = ["results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.annotatePeaks.txt"]
 shell = """
-cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -T '.' -k1,1 -k2,2n"}' | cut -f6- > tmp.txt
-paste {input[0]} tmp.txt > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/annotate_boolean_peaks_narrow.{config.antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -k1,1 -k2,2n"}' | cut -f6- > "$SCRATCH/sorted.txt"
+paste {input[0]} "$SCRATCH/sorted.txt" > "$SCRATCH/annotated.txt"
+[ -s "$SCRATCH/annotated.txt" ] || { echo "[chipseq] annotate_boolean_peaks_narrow produced an empty output" >&2; exit 1; }
+mv "$SCRATCH/annotated.txt" {output[0]}
 """
 when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && !config.skip_peak_annotation && (config.multiple_groups || config.replicates_exist)"
 
@@ -254,15 +270,24 @@ output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/deseq2/{config.antibody}.consensus_peaks.dds.RData",
 ]
 shell = """
-mkdir -p results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/deseq2
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir ./ --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
-sed 's/deseq2_pca/deseq2_pca_1/g' < assets/multiqc/deseq2_pca_header.txt > tmp.txt
-sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' tmp.txt
-cat tmp.txt {config.antibody}.consensus_peaks.pca.vals.txt > {config.antibody}.consensus_peaks.pca.vals_mqc.tsv
-sed 's/deseq2_clustering/deseq2_clustering_1/g' < assets/multiqc/deseq2_clustering_header.txt > tmp.txt
-sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' tmp.txt
-cat tmp.txt {config.antibody}.consensus_peaks.sample.dists.txt > {config.antibody}.consensus_peaks.sample.dists_mqc.tsv
-mv {config.antibody}.consensus_peaks.pca.vals.txt {config.antibody}.consensus_peaks.sample.dists.txt {config.antibody}.consensus_peaks.pca.vals_mqc.tsv {config.antibody}.consensus_peaks.sample.dists_mqc.tsv {config.antibody}.consensus_peaks.plots.pdf {config.antibody}.consensus_peaks.dds.RData results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/deseq2/
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc.{config.antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+OUT=results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/deseq2
+mkdir -p "$OUT"
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+sed 's/deseq2_pca/deseq2_pca_1/g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
+sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' "$SCRATCH/pca_header.txt"
+cat "$SCRATCH/pca_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv"
+sed 's/deseq2_clustering/deseq2_clustering_1/g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
+sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' "$SCRATCH/clustering_header.txt"
+cat "$SCRATCH/clustering_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists_mqc.tsv"
+for f in {config.antibody}.consensus_peaks.pca.vals.txt {config.antibody}.consensus_peaks.sample.dists.txt {config.antibody}.consensus_peaks.pca.vals_mqc.tsv {config.antibody}.consensus_peaks.sample.dists_mqc.tsv {config.antibody}.consensus_peaks.plots.pdf {config.antibody}.consensus_peaks.dds.RData; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] deseq2_qc did not produce $f" >&2; exit 1; }
+done
+mv "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists_mqc.tsv" "$SCRATCH/{config.antibody}.consensus_peaks.plots.pdf" "$SCRATCH/{config.antibody}.consensus_peaks.dds.RData" "$OUT/"
 """
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && !config.skip_deseq2_qc && config.multiple_groups && config.replicates_exist"
 
@@ -290,15 +315,24 @@ output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/deseq2/{config.antibody}.consensus_peaks.dds.RData",
 ]
 shell = """
-mkdir -p results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/deseq2
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir ./ --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
-sed 's/deseq2_pca/deseq2_pca_1/g' < assets/multiqc/deseq2_pca_header.txt > tmp.txt
-sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' tmp.txt
-cat tmp.txt {config.antibody}.consensus_peaks.pca.vals.txt > {config.antibody}.consensus_peaks.pca.vals_mqc.tsv
-sed 's/deseq2_clustering/deseq2_clustering_1/g' < assets/multiqc/deseq2_clustering_header.txt > tmp.txt
-sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' tmp.txt
-cat tmp.txt {config.antibody}.consensus_peaks.sample.dists.txt > {config.antibody}.consensus_peaks.sample.dists_mqc.tsv
-mv {config.antibody}.consensus_peaks.pca.vals.txt {config.antibody}.consensus_peaks.sample.dists.txt {config.antibody}.consensus_peaks.pca.vals_mqc.tsv {config.antibody}.consensus_peaks.sample.dists_mqc.tsv {config.antibody}.consensus_peaks.plots.pdf {config.antibody}.consensus_peaks.dds.RData results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/deseq2/
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deseq2_qc_narrow.{config.antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+OUT=results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/deseq2
+mkdir -p "$OUT"
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+sed 's/deseq2_pca/deseq2_pca_1/g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
+sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' "$SCRATCH/pca_header.txt"
+cat "$SCRATCH/pca_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv"
+sed 's/deseq2_clustering/deseq2_clustering_1/g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
+sed -i -e 's/DESeq2 /{config.antibody} DESeq2 /g' "$SCRATCH/clustering_header.txt"
+cat "$SCRATCH/clustering_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists_mqc.tsv"
+for f in {config.antibody}.consensus_peaks.pca.vals.txt {config.antibody}.consensus_peaks.sample.dists.txt {config.antibody}.consensus_peaks.pca.vals_mqc.tsv {config.antibody}.consensus_peaks.sample.dists_mqc.tsv {config.antibody}.consensus_peaks.plots.pdf {config.antibody}.consensus_peaks.dds.RData; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] deseq2_qc_narrow did not produce $f" >&2; exit 1; }
+done
+mv "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv" "$SCRATCH/{config.antibody}.consensus_peaks.sample.dists_mqc.tsv" "$SCRATCH/{config.antibody}.consensus_peaks.plots.pdf" "$SCRATCH/{config.antibody}.consensus_peaks.dds.RData" "$OUT/"
 """
 when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && !config.skip_deseq2_qc && config.multiple_groups && config.replicates_exist"
 
