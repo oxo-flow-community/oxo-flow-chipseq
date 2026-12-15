@@ -134,23 +134,23 @@ ported are listed with reasons.
 |---|---|---|---|
 | FASTQ_FASTQC_UMITOOLS_TRIMGALORE → FASTQC | `fastqc` | fastqc 0.12.1 | identical command (`--quiet --threads --memory`, 10GB cap); UMITOOLS_EXTRACT branch not ported (`with_umi=false` by default) |
 | FASTQ_FASTQC_UMITOOLS_TRIMGALORE → TRIMGALORE | `trimgalore` | trim-galore 0.6.7 | identical (`--fastqc --cores n-4 --paired --gzip`, conditional `--nextseq/--clip_r1/--clip_r2/--three_prime_clip_*`) |
-| BWA_MEM | `bwa_mem` | bwa 0.7.17, samtools 1.17 | identical (`-M -R '@RG...'`, secondary filter `-F 0x0100`, `-t` cores, `sort -T`); index lookup via `find` over `config.bwa_index`, same as upstream; gated on `aligner='bwa'` |
+| BWA_MEM | `bwa_mem` | bwa 0.7.17, samtools 1.17 | identical (`-M -R '@RG...'`, secondary filter `-F 0x0100`, `-t` cores, `samtools sort`); sort temp uses a per-rule scratch `-T "$SCRATCH/sort"` (not cwd); index lookup via `find` over `config.bwa_index`, same as upstream; gated on `aligner='bwa'` |
 | STAR_GENOMEGENERATE (local) | `star_genomegenerate` | star 2.6.1d | gated (`aligner='star' && make_star_index`); identical command (`--genomeSAindexNbases` awk over the `.fai`); index written to `results/star/index/` |
-| STAR_ALIGN (local) | `star_align` | star 2.6.1d | gated (`aligner='star'`); identical command (defaults + `--outSAMtype BAM Unsorted`, RG line with ID/SM + conditional CN); `Aligned.out.bam` renamed to `.Lb.bam` so the shared downstream chain is reused; logs published to `results/bwa/library/log/` for MultiQC auto-discovery |
+| STAR_ALIGN (local) | `star_align` | star 2.6.1d | gated (`aligner='star'`); identical command (defaults + `--outSAMtype BAM Unsorted`, RG line with ID/SM + conditional CN); `Aligned.out.bam` renamed to `{pair_id}.{library}.bam` so the shared downstream chain is reused; logs published library-keyed as `results/bwa/library/log/{pair_id}.{library}.Log.*` for MultiQC auto-discovery (each library instance writes its own log set) |
 | BOWTIE2_ALIGN | `bowtie2_align` | bowtie2 2.5.2, samtools 1.18 | gated (`aligner='bowtie2'`); identical command (`find`-located index with `.bt2l` fallback, paired-end `-1/-2`, `--threads`, RG flags `--rg-id/--rg` with `SM` minus `_T\d+` + conditional `CN`, `sort_bam=false`/`save_unaligned=false` so `samtools view` emits the BAM directly); stderr teed to `{pair_id}.Lb.bowtie2.log`, published under `results/bwa/library/log/` for MultiQC auto-discovery (upstream drops the log — no MultiQC bowtie2 section there) |
 | CHROMAP_CHROMAP | `chromap_align` | chromap 0.2.6, samtools 1.20 | gated (`aligner='chromap'`); identical command (`-l 2000 --low-mem --SAM -t -x -r -1/-2`, then `samtools addreplacerg -r '@RG...'` + `samtools view -bh`); barcodes/whitelist/chr-order inputs are empty upstream (`[]`), so no such flags |
 | BAM_SORT_STATS_SAMTOOLS (library, SAMTOOLS_SORT + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `sort_align` + `index_align` + `stats_align`/`flagstat_align`/`idxstats_align` | samtools 1.17 | identical commands (`samtools cat \| samtools sort` pipeline, `samtools index -@`, stats/flagstat/idxstats) |
-| PICARD_MERGESAMFILES_LIBRARY | `mergesamfiles` | picard 3.2.0 | per-library chain via the `library` [[values]] table (`values_from = "config.library_ids"`, default `Lb` = single-library byte-identical); `--arg library_ids=Lb,Lb2` fans aligner/sort/index/QC per library and MergeSamFiles gathers into the per-pair mLb BAM (upstream multi-library branch); the single-library symlink fast-path is subsumed — MergeSamFiles over one input produces the same mLb output |
-| BAM_MARKDUPLICATES_PICARD (PICARD_MARKDUPLICATES + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `markduplicates` + `index_markdup` + `stats_markdup`/`flagstat_markdup`/`idxstats_markdup` | picard 3.2.0, samtools 1.17 | identical (`--ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp`, `XMX = memory*1024*8/10` heap) |
+| PICARD_MERGESAMFILES_LIBRARY | `mergesamfiles` | picard 3.2.0 | per-library chain via the `library` [[values]] table (`values_from = "config.library_ids"`, default `Lb` = single-library byte-identical); `--arg library_ids=Lb,Lb2` fans aligner/sort/index/QC per library and MergeSamFiles gathers every library into the per-pair mLb BAM (upstream multi-library branch); the merge inputs use a `{lib}` wildcard (not `{library}`, so the rule stays one aggregation instance per pair_id) and `--TMP_DIR "$SCRATCH"`; the single-library symlink fast-path is subsumed — MergeSamFiles over one input produces the same mLb output |
+| BAM_MARKDUPLICATES_PICARD (PICARD_MARKDUPLICATES + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `markduplicates` + `index_markdup` + `stats_markdup`/`flagstat_markdup`/`idxstats_markdup` | picard 3.2.0, samtools 1.17 | identical (`--ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH"` using a per-rule scratch dir under `${TMPDIR:-/tmp}`, `XMX = memory*1024*8/10` heap) |
 | BAM_FILTER_BAMTOOLS → BAMTOOLS_FILTER | `bamtools_filter` | samtools 1.17, bamtools 2.5.2 | identical (`-F 0x004 -F 0x0008 -f 0x001`, conditional `-F 0x0400`/`-q 1` on `keep_dups`/`keep_multi_map`, `-L blacklist`, `assets/bamtools_filter_pe.json`) |
-| BAM_FILTER_BAMTOOLS → SAMTOOLS_SORT (name sort) | `sort_name` | samtools 1.17 | identical (`samtools cat \| samtools sort -n`, prefix `.mLb.flT.name_sorted`) |
-| BAM_REMOVE_ORPHANS | `bam_remove_orphans` | python 3.8 | identical (`bampe_rm_orphan.py ... --only_fr_pairs`) |
-| BAM_FILTER_BAMTOOLS → BAM_SORT_STATS_SAMTOOLS | `sort_filter` + `index_filter` + `stats_filter`/`flagstat_filter`/`idxstats_filter` | samtools 1.17 | identical commands, prefix `.mLb.clN.sorted` |
+| BAM_FILTER_BAMTOOLS → SAMTOOLS_SORT (name sort) | `sort_name` | samtools 1.17 | identical (`samtools cat \| samtools sort -n`, sort prefix `"$SCRATCH/sort"` in a per-rule scratch dir) |
+| BAM_REMOVE_ORPHANS | `bam_remove_orphans` | python 3.8 | identical (`bampe_rm_orphan.py ... --only_fr_pairs`); sorted input, script output and its per-run log stay inside the rule's scratch dir, and only the declared BAM is moved to `results/` after non-empty validation |
+| BAM_FILTER_BAMTOOLS → BAM_SORT_STATS_SAMTOOLS | `sort_filter` + `index_filter` + `stats_filter`/`flagstat_filter`/`idxstats_filter` | samtools 1.17 | identical commands, sort prefix `"$SCRATCH/sort"` in a per-rule scratch dir |
 | PRESEQ_LCEXTRAP | `preseq` | preseq 3.2.0 | identical (`lc_extrap -verbose -bam -seed 1 -pe`, command log to stderr) |
-| PICARD_COLLECTMULTIPLEMETRICS | `picard_collectmultiplemetrics` | picard 3.2.0 | identical (`-Xmx` heap, `--VALIDATION_STRINGENCY LENIENT --TMP_DIR tmp`, reference, `mv *.CollectMultipleMetrics.*`) |
-| PHANTOM_PEAK_QUALTOOLS | `phantompeakqualtools` | r-base 3.5.1, phantompeakqualtools 1.2.2 | identical (`RUN_SPP=which run_spp.R`, `Rscript --max-ppsize=500000 -e "library(caTools); source(..)" -c= -savp= -savd= -out= -p=threads`) |
-| MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS | `multiqc_custom_phantompeakqualtools` | r-base 3.5.1 | identical (cross.correlation RData table, `$9`/`$10` NSC/RSC awk, header concat) |
-| BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.30.0 | identical (`-bg -scale 1e6/mapped -pc`, sort, scale-factor file) |
+| PICARD_COLLECTMULTIPLEMETRICS | `picard_collectmultiplemetrics` | picard 3.2.0 | identical flags (`-Xmx` heap, `--VALIDATION_STRINGENCY LENIENT`, reference); `--TMP_DIR "$SCRATCH"` and `--OUTPUT "$SCRATCH/..."` keep all intermediates in per-rule scratch; validates all 10 expected files then moves explicit names (no cwd `mv *.CollectMultipleMetrics.*`) |
+| PHANTOM_PEAK_QUALTOOLS | `phantompeakqualtools` | r-base 3.5.1, phantompeakqualtools 1.2.2 | identical R invocation (`Rscript --max-ppsize=500000 -e "library(caTools); source(..)" -c= -savp= -savd= -out= -p=threads`); `RUN_SPP=$(command -v run_spp.R)` (explicit missing-tool check), `export TMPDIR="$SCRATCH"`, outputs written/validated in scratch then moved |
+| MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS | `multiqc_custom_phantompeakqualtools` | r-base 3.5.1 | identical (cross.correlation RData table, `$9`/`$10` NSC/RSC awk, header concat); intermediate TSVs/header copy live in per-rule scratch and are validated before moving |
+| BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.30.0 | identical (`-bg -scale 1e6/mapped -pc`, sort, scale-factor file) with `set -euo pipefail`; empty/missing `SCALE_FACTOR` and empty bedGraph/scale-factor outputs are rejected; sort scratch is per-rule |
 | UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 445 | identical |
 | DEEPTOOLS_COMPUTEMATRIX (scale-regions) | `deeptools_computematrix` | deeptools 3.5.5 | identical (regionBodyLength 1000, ±3000, `--missingDataAsZero --skipZeros --smartLabels`) |
 | DEEPTOOLS_PLOTPROFILE / DEEPTOOLS_PLOTHEATMAP | `deeptools_plotprofile` / `deeptools_plotheatmap` | deeptools 3.5.5 | identical |
@@ -167,8 +167,8 @@ ported are listed with reasons.
 | ANNOTATE_BOOLEAN_PEAKS (local) | `annotate_boolean_peaks` | ubuntu 20.04 | identical (`cut -f2-`, sorted paste); gated on `narrow_peak=false` |
 | SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); gated on `narrow_peak=false` |
 | DESEQ2_QC (local) | `deseq2_qc` | mulled DESeq2 1.38.0 | identical (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7 --vst TRUE`, header sed `_1` suffixes, mv to deseq2/); gated on `narrow_peak=false` |
-| IGV (local) | `igv` | python 3.8.3 | identical (bigWig/Peak/bed find, consensus guard, antibody.txt, `igv_files_to_session.py ... --path_prefix '../../'`, genome.fa publish); gated on `narrow_peak=false` |
-| MULTIQC (local) | `multiqc` | multiqc 1.23 | upstream mechanism replicated: `multiqc_config.yml` staged in cwd, `multiqc -f .`; config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false` |
+| IGV (local) | `igv` | python 3.8.3 | identical (bigWig/Peak/bed find, consensus guard, antibody.txt, `igv_files_to_session.py ... --path_prefix '../../'`, genome.fa publish); all IGV lists/session files live in per-rule scratch (the script's `igv_files.txt` sidecar is written beside the session XML, not cwd); gated on `narrow_peak=false` |
+| MULTIQC (local) | `multiqc` | multiqc 1.23 | upstream mechanism replicated with per-rule scratch: `multiqc_config.yml` copied into scratch and passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false` |
 | MACS2_CALLPEAK / FRIP_SCORE / MULTIQC_CUSTOM_PEAKS / HOMER_ANNOTATEPEAKS / PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS / MACS3_CONSENSUS / HOMER_ANNOTATEPEAKS (consensus) / ANNOTATE_BOOLEAN_PEAKS / SUBREAD_FEATURECOUNTS / DESEQ2_QC / IGV / MULTIQC — narrow_peak mode | `*_narrow` rules (13) | same tools | identical commands with the upstream narrow_peak layout: MACS3 without `--broad/--broad-cutoff` (plus `*_summits.bed`), `narrowPeak` suffixes everywhere, `narrow_peak/` dirs (macs3, consensus, igv, multiqc), consensus merge of columns 2-10 (`collapse` x9) and `--is_narrow_peak`; all gated on `narrow_peak=true` |
 | GTF2BED | `gtf2bed` | perl 5.26.2 | gated (`make_gene_bed`); runs the upstream `bin/gtf2bed` script verbatim; output fixed at `results/genome/gene.bed` (upstream names it after the GTF basename) |
 | GENOME_BLACKLIST_REGIONS | `blacklist_regions` | bedtools 2.30.0 | gated (`make_blacklist_regions`); identical `sortBed \| complementBed` pipeline producing `chrom.sizes.include_regions.bed` |
@@ -208,13 +208,23 @@ ported are listed with reasons.
   upstream names outputs after the FASTA/GTF basename. The consuming rules
   locate indexes by `find`, so the prefix is transparent; point the config
   keys at the generated paths when the rules are enabled.
-- **Multi-library merge not ported**: upstream groups libraries by
-  `meta.id` minus `_T\d+` and merges variable-size library sets before
-  markduplicates. The merge itself is expressible in oxo-flow
-  (`expand_inputs` glob over the libraries), but every downstream rule keys
-  on `pair_id`; a second per-sample grouping dimension would restructure the
-  whole pipeline, so only the single-library default path (the upstream
-  symlink shortcut, replicated exactly) is ported.
+- **Multi-library merge**: upstream groups libraries by `meta.id` minus
+  `_T\d+` and merges variable-size library sets before markduplicates. The
+  port exposes that dimension through `config.library_ids` (default `Lb` =
+  single-library names): the aligner/sort/index/QC chain fans out per
+  `library`, and `mergesamfiles` gathers every library's sorted BAM into the
+  per-pair mLb BAM via an `expand_inputs` `{lib}` wildcard (one aggregation
+  instance per `pair_id`). STAR logs stay library-keyed; after the merge,
+  downstream rules key on `pair_id` as upstream does.
+- **Per-rule scratch and fail-closed outputs**: rules that need temporary
+  files use `SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX")`
+  with `trap 'rm -rf "$SCRATCH"' EXIT` and never create fixed scratch names
+  in the shared run directory; intermediates are validated in scratch and
+  moved into `results/` only on success (where a rule writes its declared
+  outputs directly, it still runs under `set -euo pipefail`). `library_ids`
+  fans the alignment/sort/index/QC chain per library; STAR logs are
+  library-keyed and `mergesamfiles` stays one aggregation instance per
+  `pair_id`.
 - **MultiQC config**: `path_filters` and `report_section_order` were adapted
   to the port's `results/` layout and the `antibody.txt` convention; the
   `multiqc_multi` variant scans the per-antibody `consensus/{antibody}/`
@@ -226,11 +236,12 @@ ported are listed with reasons.
   shared — upstream writes `results/{aligner}/library/` instead). Upstream
   also routes STAR BAMs through the same `results/bwa/` subworkflows — the
   difference is only that upstream STAR alignment writes
-  `{id}.Aligned.out.bam`; the port renames it to `.Lb.bam`. STAR logs are
-  published to `results/bwa/library/log/` (upstream feeds them to MultiQC
-  only, from the workdir); the bowtie2 log (`{pair_id}.Lb.bowtie2.log`) is
-  published to the same directory for MultiQC auto-discovery (upstream does
-  not feed it to MultiQC at all).
+  `{id}.Aligned.out.bam`; the port renames it to `{pair_id}.{library}.bam`.
+  STAR logs are published library-keyed as
+  `results/bwa/library/log/{pair_id}.{library}.Log.*` (upstream feeds them
+  to MultiQC only, from the workdir); the bowtie2 log
+  (`{pair_id}.Lb.bowtie2.log`) is published to the same directory for
+  MultiQC auto-discovery (upstream does not feed it to MultiQC at all).
 - **STAR index generation**: `star_genomegenerate` computes
   `--genomeSAindexNbases` from the provided `.fai` (upstream re-derives the
   index with `samtools faidx` inside its workdir); this port consumes the

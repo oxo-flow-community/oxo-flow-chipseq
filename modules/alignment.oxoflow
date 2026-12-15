@@ -67,10 +67,10 @@ input = [
 ]
 output = [
     "results/bwa/library/{pair_id}.{library}.bam",
-    "results/bwa/library/log/{pair_id}.Log.final.out",
-    "results/bwa/library/log/{pair_id}.Log.out",
-    "results/bwa/library/log/{pair_id}.Log.progress.out",
-    "results/bwa/library/log/{pair_id}.SJ.out.tab",
+    "results/bwa/library/log/{pair_id}.{library}.Log.final.out",
+    "results/bwa/library/log/{pair_id}.{library}.Log.out",
+    "results/bwa/library/log/{pair_id}.{library}.Log.progress.out",
+    "results/bwa/library/log/{pair_id}.{library}.SJ.out.tab",
 ]
 shell = """
 set -euo pipefail
@@ -85,18 +85,20 @@ RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}'"
 [ -n "{config.seq_center}" ] && RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}' 'CN:{config.seq_center}'"
 mkdir -p results/bwa/library/log
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}
-STAR --genomeDir {config.star_index} --readFilesIn {input[0]} {input[1]} --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}." --outSAMtype BAM Unsorted $RG
+STAR --genomeDir {config.star_index} --readFilesIn {input[0]} {input[1]} --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted $RG
 # STAR_ALIGN emits Aligned.out.bam under its workdir; renaming to the
 # .Lb.bam name keeps the whole downstream chain (sort/merge/markdup/peaks)
 # shared with the BWA branch. The logs are published for MultiQC, which
 # auto-discovers *Log.final.out in the results/ scan (upstream feeds them
-# to MultiQC directly).
-for f in {pair_id}.Aligned.out.bam {pair_id}.Log.final.out {pair_id}.Log.out {pair_id}.Log.progress.out {pair_id}.SJ.out.tab; do
+# to MultiQC directly). Log names are keyed by {library} because STAR_ALIGN
+# fans out per (pair_id, library); unkeyed logs would collide across
+# concurrent library instances.
+for f in {pair_id}.{library}.Aligned.out.bam {pair_id}.{library}.Log.final.out {pair_id}.{library}.Log.out {pair_id}.{library}.Log.progress.out {pair_id}.{library}.SJ.out.tab; do
     [ -f "$SCRATCH/$f" ] || { echo "[chipseq] star_align did not produce $f" >&2; exit 1; }
 done
-[ -s "$SCRATCH/{pair_id}.Aligned.out.bam" ] || { echo "[chipseq] star_align produced an empty BAM" >&2; exit 1; }
-mv "$SCRATCH/{pair_id}.Aligned.out.bam" {output[0]}
-mv "$SCRATCH/{pair_id}.Log.final.out" "$SCRATCH/{pair_id}.Log.out" "$SCRATCH/{pair_id}.Log.progress.out" "$SCRATCH/{pair_id}.SJ.out.tab" results/bwa/library/log/
+[ -s "$SCRATCH/{pair_id}.{library}.Aligned.out.bam" ] || { echo "[chipseq] star_align produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.{library}.Aligned.out.bam" {output[0]}
+mv "$SCRATCH/{pair_id}.{library}.Log.final.out" "$SCRATCH/{pair_id}.{library}.Log.out" "$SCRATCH/{pair_id}.{library}.Log.progress.out" "$SCRATCH/{pair_id}.{library}.SJ.out.tab" results/bwa/library/log/
 """
 when = "config.aligner == 'star'"
 depends_on = ["reference::star_genomegenerate"]
@@ -298,8 +300,14 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "mergesamfiles"
 description = "Merge per-library BAMs with Picard MergeSamFiles (nf-core/picard/mergesamfiles; gathers every {library} — single-library default merges the one .Lb.sorted.bam)"
+# The expand_inputs wildcard is deliberately named `{lib}`, not `{library}`:
+# `{library}` is the [[values]] table that fans out the per-library alignment
+# chain, and reusing that name here would also instantiate this aggregation
+# rule once per library (all instances racing on the same mLb output; lint
+# SCI-AGG-RACE). With `{lib}` the rule stays one instance per pair_id and
+# gathers every library's sorted BAM into one --INPUT list.
 expand_inputs = [
-    { pattern = "results/bwa/library/{pair_id}.{library}.sorted.bam", variables = { library = "config.library_ids" } }
+    { pattern = "results/bwa/library/{pair_id}.{lib}.sorted.bam", variables = { lib = "config.library_ids" } }
 ]
 input = []
 output = ["results/bwa/merged_library/{pair_id}.mLb.sorted.bam"]

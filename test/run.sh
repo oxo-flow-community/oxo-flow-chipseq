@@ -15,16 +15,26 @@ plan_has() { # state rule file  (state is "run" or "skip")
 }
 
 echo "==> validate"
-"$OXO" validate main.oxoflow
+"$OXO" validate main.oxoflow > "$TMPBASE/validate.txt" 2>&1
+tail -3 "$TMPBASE/validate.txt"
+if grep -Eq 'SCI-AGG-RACE.*align::mergesamfiles' "$TMPBASE/validate.txt"; then
+    echo "validate: mergesamfiles still fans out per library (SCI-AGG-RACE)"
+    exit 1
+fi
 
 echo "==> lint (warnings are acceptable, errors are not)"
-"$OXO" lint main.oxoflow
+"$OXO" lint main.oxoflow > "$TMPBASE/lint.txt" 2>&1
+tail -1 "$TMPBASE/lint.txt"
+if grep -Eq 'SCI-AGG-RACE.*align::mergesamfiles' "$TMPBASE/lint.txt"; then
+    echo "lint: mergesamfiles still fans out per library (SCI-AGG-RACE)"
+    exit 1
+fi
 
 echo "==> dry-run: default broad/single-antibody path"
 "$OXO" dry-run main.oxoflow --rerun > "$TMPBASE/plan-default.txt" 2>&1
 grep -Eq "would (run|execute)|To execute:|would execute" "$TMPBASE/plan-default.txt"
 for r in qc::fastqc_S1_REP1 qc::trimgalore_S1_REP1 \
-         align::mergesamfiles_library_Lb_S1_REP1 align::markduplicates_S1_REP1 \
+         align::mergesamfiles_S1_REP1 align::markduplicates_S1_REP1 \
          filter::bamtools_filter_S1_REP1 filter::sort_name_S1_REP1 \
          filter::bam_remove_orphans_S1_REP1 filter::sort_filter_S1_REP1 \
          filter::picard_collectmultiplemetrics_S1_REP1 filter::phantompeakqualtools_S1_REP1 \
@@ -88,6 +98,22 @@ for r in consensus::annotate_boolean_peaks consensus::deseq2_qc consensus::macs3
 done
 echo "  per-antibody consensus on; single-antibody consensus off"
 
+echo "==> dry-run: multi-library keeps STAR logs keyed and merge single-instance"
+"$OXO" dry-run main.oxoflow --rerun --arg aligner=star --arg library_ids=Lb,Lb2 > "$TMPBASE/plan-lib2.txt" 2>&1
+plan_has run align::mergesamfiles_S1_REP1 "$TMPBASE/plan-lib2.txt" \
+    || { echo "lib2 plan: mergesamfiles aggregation not scheduled"; exit 1; }
+if grep -q 'align::mergesamfiles_library_' "$TMPBASE/plan-lib2.txt"; then
+    echo "lib2 plan: mergesamfiles still fans out per library"; exit 1
+fi
+for p in results/bwa/library/log/S1_REP1.Lb.Log.final.out \
+         results/bwa/library/log/S1_REP1.Lb2.Log.final.out; do
+    grep -Fq -- "$p" "$TMPBASE/plan-lib2.txt" \
+        || { echo "lib2 plan: STAR log not library-keyed: $p"; exit 1; }
+done
+[ "$(grep -cE '^  [0-9]+\. report::igv  \[run' "$TMPBASE/plan-lib2.txt")" -eq 1 ] \
+    || { echo "lib2 plan: report::igv fanned out unexpectedly"; exit 1; }
+echo "  STAR logs keyed by library; mergesamfiles one instance per pair; reports not fanned out"
+
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow > "$TMPBASE/debug.txt" 2>&1
 if grep -Eq '\{(pair_id|control|experiment|antibody|config\.|output\[|threads\}|memory\})' "$TMPBASE/debug.txt"; then
@@ -122,6 +148,12 @@ for pat in \
     'samtools sort -T "$SCRATCH/sort"' \
     'macs3 callpeak $PEAK_ARGS --outdir "$SCRATCH"' \
     'sort -T "${TMPDIR:-/tmp}"' \
+    'mktemp -d "${TMPDIR:-/tmp}/bedtools_genomecov.S1_REP1.XXXXXX"' \
+    'bedtools_genomecov: no mapped-read count' \
+    'bedtools_genomecov produced an empty bedGraph' \
+    'sort -T "$SCRATCH" -k1,1 -k2,2n' \
+    'python3 scripts/bampe_rm_orphan.py "$SCRATCH/S1_REP1.mLb.clN.name.sorted.bam" "$SCRATCH/S1_REP1.mLb.clN.bam" --only_fr_pairs' \
+    'results/bwa/library/log/S1_REP1.Lb.Log.final.out' \
     'trap '\''rm -rf "$SCRATCH"'\'' EXIT' \
     'rm -f results/bwa/merged_library/picard_metrics/S1_REP1.mLb.clN.sorted.CollectMultipleMetrics.alignment_summary_metrics' \
     'produced empty metrics' \
