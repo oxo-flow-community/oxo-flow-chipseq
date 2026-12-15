@@ -26,19 +26,21 @@ output = [
     "results/genome/genome.fa",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/igv_multi.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]} {output[1]}
 mkdir -p results/igv/broad_peak results/genome
-find results -type f -name "*.bigWig" -exec echo -e "{}\\t0,0,178" \\; > bigwig.igv.txt
-find results -type f -name "*Peak" -exec echo -e "{}\\t0,0,178" \\; > peaks.igv.txt
+find results -type f -name "*.bigWig" -exec echo -e "{}\\t0,0,178" \\; > "$SCRATCH/bigwig.igv.txt"
+find results -type f -name "*Peak" -exec echo -e "{}\\t0,0,178" \\; > "$SCRATCH/peaks.igv.txt"
 # Avoid error when consensus not produced
-find results -type f -name "*.bed" -exec echo -e "{}\\t0,0,178" \\; | { grep "consensus/" || test $? = 1; } > consensus.igv.txt
-
-touch replace_paths.txt
-find . -name "*.antibody.txt" -exec cat {} + > replace_paths.txt
-
-cat *.igv.txt > igv_files_orig.txt
+find results -type f -name "*.bed" -exec echo -e "{}\\t0,0,178" \\; | { grep "consensus/" || test $? = 1; } > "$SCRATCH/consensus.igv.txt"
+find . -name "*.antibody.txt" -exec cat {} + > "$SCRATCH/replace_paths.txt"
+cat "$SCRATCH"/*.igv.txt > "$SCRATCH/igv_files_orig.txt"
 cp {config.fasta} results/genome/genome.fa
-python3 scripts/igv_files_to_session.py igv_session.xml igv_files_orig.txt replace_paths.txt ../../genome/genome.fa --path_prefix '../../'
-mv igv_session.xml igv_files_orig.txt results/igv/broad_peak/
+python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../'
+mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/broad_peak/
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak (control callpeak instances
@@ -69,19 +71,21 @@ output = [
     "results/genome/genome.fa",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/igv_narrow_multi.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]} {output[1]}
 mkdir -p results/igv/narrow_peak results/genome
-find results -type f -name "*.bigWig" -exec echo -e "{}\\t0,0,178" \\; > bigwig.igv.txt
-find results -type f -name "*Peak" -exec echo -e "{}\\t0,0,178" \\; > peaks.igv.txt
+find results -type f -name "*.bigWig" -exec echo -e "{}\\t0,0,178" \\; > "$SCRATCH/bigwig.igv.txt"
+find results -type f -name "*Peak" -exec echo -e "{}\\t0,0,178" \\; > "$SCRATCH/peaks.igv.txt"
 # Avoid error when consensus not produced
-find results -type f -name "*.bed" -exec echo -e "{}\\t0,0,178" \\; | { grep "consensus/" || test $? = 1; } > consensus.igv.txt
-
-touch replace_paths.txt
-find . -name "*.antibody.txt" -exec cat {} + > replace_paths.txt
-
-cat *.igv.txt > igv_files_orig.txt
+find results -type f -name "*.bed" -exec echo -e "{}\\t0,0,178" \\; | { grep "consensus/" || test $? = 1; } > "$SCRATCH/consensus.igv.txt"
+find . -name "*.antibody.txt" -exec cat {} + > "$SCRATCH/replace_paths.txt"
+cat "$SCRATCH"/*.igv.txt > "$SCRATCH/igv_files_orig.txt"
 cp {config.fasta} results/genome/genome.fa
-python3 scripts/igv_files_to_session.py igv_session.xml igv_files_orig.txt replace_paths.txt ../../genome/genome.fa --path_prefix '../../'
-mv igv_session.xml igv_files_orig.txt results/igv/narrow_peak/
+python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../'
+mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/narrow_peak/
 """
 when = "config.multi_antibody && config.narrow_peak && !config.skip_igv"
 # No peaks::macs3_callpeak_narrow dependency (see igv_multi).
@@ -111,18 +115,22 @@ output = [
     "results/multiqc/broad_peak/multiqc_plots",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_multi.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 MQC_ARGS=""
 [ -n "{config.multiqc_title}" ] && MQC_ARGS="--title {config.multiqc_title}"
 mkdir -p results/multiqc/broad_peak
-cp assets/multiqc_config.yml multiqc_config.yml
-multiqc -f $MQC_ARGS .
-# Publish the report plus the data/plots directories (upstream publishDir
-# copies multiqc_data/ and multiqc_plots/ into results/multiqc/).
-mv multiqc_report.html results/multiqc/broad_peak/
-# Stale multiqc_data/plots from a previous run block the mv (resume moves the
-# declared report file aside but not these directories) — clear them first.
-[ -d results/multiqc/broad_peak/multiqc_data ] && rm -rf results/multiqc/broad_peak/multiqc_data results/multiqc/broad_peak/multiqc_plots
-[ -d multiqc_data ] && mv multiqc_data multiqc_plots results/multiqc/broad_peak/
+cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+multiqc -f $MQC_ARGS -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .
+for f in multiqc_report.html multiqc_data multiqc_plots; do
+    [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_multi did not produce $f" >&2; exit 1; }
+done
+rm -f {output[0]}
+# Stale multiqc_data/plots from a previous run block the mv — clear them first.
+rm -rf results/multiqc/broad_peak/multiqc_data results/multiqc/broad_peak/multiqc_plots
+mv "$SCRATCH/multiqc_report.html" "$SCRATCH/multiqc_data" "$SCRATCH/multiqc_plots" results/multiqc/broad_peak/
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_multiqc"
 depends_on = [
@@ -202,15 +210,22 @@ output = [
     "results/multiqc/narrow_peak/multiqc_plots",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_narrow_multi.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 MQC_ARGS=""
 [ -n "{config.multiqc_title}" ] && MQC_ARGS="--title {config.multiqc_title}"
 mkdir -p results/multiqc/narrow_peak
-cp assets/multiqc_config.yml multiqc_config.yml
-multiqc -f $MQC_ARGS .
-mv multiqc_report.html results/multiqc/narrow_peak/
+cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+multiqc -f $MQC_ARGS -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .
+for f in multiqc_report.html multiqc_data multiqc_plots; do
+    [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_narrow_multi did not produce $f" >&2; exit 1; }
+done
+rm -f {output[0]}
 # Stale multiqc_data/plots from a previous run block the mv — clear them first.
-[ -d results/multiqc/narrow_peak/multiqc_data ] && rm -rf results/multiqc/narrow_peak/multiqc_data results/multiqc/narrow_peak/multiqc_plots
-[ -d multiqc_data ] && mv multiqc_data multiqc_plots results/multiqc/narrow_peak/
+rm -rf results/multiqc/narrow_peak/multiqc_data results/multiqc/narrow_peak/multiqc_plots
+mv "$SCRATCH/multiqc_report.html" "$SCRATCH/multiqc_data" "$SCRATCH/multiqc_plots" results/multiqc/narrow_peak/
 """
 when = "config.multi_antibody && config.narrow_peak && !config.skip_multiqc"
 depends_on = [

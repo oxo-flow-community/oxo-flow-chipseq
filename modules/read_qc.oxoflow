@@ -18,17 +18,28 @@ output = [
     "results/fastqc/zips/{pair_id}_2_fastqc.zip",
 ]
 shell = """
-printf "%s %s\\n" {input[0]} {pair_id}_1.fastq.gz {input[1]} {pair_id}_2.fastq.gz | while read old_name new_name; do
-    [ -f "$new_name" ] || ln -s $old_name $new_name
-done
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+SRC1="{input[0]}"
+case "$SRC1" in /*) ;; *) SRC1="$PWD/$SRC1" ;; esac
+SRC2="{input[1]}"
+case "$SRC2" in /*) ;; *) SRC2="$PWD/$SRC2" ;; esac
+ln -s "$SRC1" "$SCRATCH/{pair_id}_1.fastq.gz"
+ln -s "$SRC2" "$SCRATCH/{pair_id}_2.fastq.gz"
+rm -f {output[0]} {output[1]} {output[2]} {output[3]}
 MEM=$(echo {memory} | sed 's/[^0-9]//g')
 MB=$(( MEM * 1024 ))
 [ $MB -gt 10000 ] && MB=10000
 [ $MB -lt 100 ] && MB=100
-fastqc --quiet --threads {threads} --memory $MB {pair_id}_1.fastq.gz {pair_id}_2.fastq.gz
+fastqc --quiet --threads {threads} --memory $MB -o "$SCRATCH" "$SCRATCH/{pair_id}_1.fastq.gz" "$SCRATCH/{pair_id}_2.fastq.gz"
+for f in {pair_id}_1_fastqc.html {pair_id}_2_fastqc.html {pair_id}_1_fastqc.zip {pair_id}_2_fastqc.zip; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] fastqc did not produce $f" >&2; exit 1; }
+done
 mkdir -p results/fastqc/zips
-mv {pair_id}_1_fastqc.html {pair_id}_2_fastqc.html results/fastqc/
-mv {pair_id}_1_fastqc.zip {pair_id}_2_fastqc.zip results/fastqc/zips/
+mv "$SCRATCH/{pair_id}_1_fastqc.html" "$SCRATCH/{pair_id}_2_fastqc.html" results/fastqc/
+mv "$SCRATCH/{pair_id}_1_fastqc.zip" "$SCRATCH/{pair_id}_2_fastqc.zip" results/fastqc/zips/
 """
 when = "!config.skip_fastqc && !config.skip_qc"
 
@@ -54,8 +65,18 @@ output = [
     "results/trimgalore/fastqc/zips/{pair_id}_2_val_2_fastqc.zip",
 ]
 shell = """
-[ ! -f {pair_id}_1.fastq.gz ] && ln -s {input[0]} {pair_id}_1.fastq.gz
-[ ! -f {pair_id}_2.fastq.gz ] && ln -s {input[1]} {pair_id}_2.fastq.gz
+set -euo pipefail
+ROOT=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]}
+SRC1="{input[0]}"
+case "$SRC1" in /*) ;; *) SRC1="$ROOT/$SRC1" ;; esac
+SRC2="{input[1]}"
+case "$SRC2" in /*) ;; *) SRC2="$ROOT/$SRC2" ;; esac
+ln -s "$SRC1" "$SCRATCH/{pair_id}_1.fastq.gz"
+ln -s "$SRC2" "$SCRATCH/{pair_id}_2.fastq.gz"
 cores=$(( {threads} - 4 ))
 if [ "$cores" -lt 1 ]; then cores=1; elif [ "$cores" -gt 8 ]; then cores=8; fi
 TRIM_ARGS="--fastqc"
@@ -64,12 +85,15 @@ TRIM_ARGS="--fastqc"
 [ {config.clip_r2} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --clip_r2 {config.clip_r2}"
 [ {config.three_prime_clip_r1} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --three_prime_clip_r1 {config.three_prime_clip_r1}"
 [ {config.three_prime_clip_r2} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --three_prime_clip_r2 {config.three_prime_clip_r2}"
-trim_galore $TRIM_ARGS --cores $cores --paired --gzip {pair_id}_1.fastq.gz {pair_id}_2.fastq.gz
-mkdir -p results/trimgalore/fastqc/zips results/trimgalore/logs
-mv {pair_id}_1_val_1.fq.gz {pair_id}_2_val_2.fq.gz results/trimgalore/
-mv {pair_id}_1.fastq.gz_trimming_report.txt {pair_id}_2.fastq.gz_trimming_report.txt results/trimgalore/logs/
-mv {pair_id}_1_val_1_fastqc.html {pair_id}_2_val_2_fastqc.html results/trimgalore/fastqc/
-mv {pair_id}_1_val_1_fastqc.zip {pair_id}_2_val_2_fastqc.zip results/trimgalore/fastqc/zips/
+( cd "$SCRATCH" && trim_galore $TRIM_ARGS --cores $cores --paired --gzip {pair_id}_1.fastq.gz {pair_id}_2.fastq.gz )
+for f in {pair_id}_1_val_1.fq.gz {pair_id}_2_val_2.fq.gz {pair_id}_1.fastq.gz_trimming_report.txt {pair_id}_2.fastq.gz_trimming_report.txt {pair_id}_1_val_1_fastqc.html {pair_id}_2_val_2_fastqc.html {pair_id}_1_val_1_fastqc.zip {pair_id}_2_val_2_fastqc.zip; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] trimgalore did not produce $f" >&2; exit 1; }
+done
+mkdir -p "$ROOT/results/trimgalore/fastqc/zips" "$ROOT/results/trimgalore/logs"
+mv "$SCRATCH/{pair_id}_1_val_1.fq.gz" "$SCRATCH/{pair_id}_2_val_2.fq.gz" "$ROOT/results/trimgalore/"
+mv "$SCRATCH/{pair_id}_1.fastq.gz_trimming_report.txt" "$SCRATCH/{pair_id}_2.fastq.gz_trimming_report.txt" "$ROOT/results/trimgalore/logs/"
+mv "$SCRATCH/{pair_id}_1_val_1_fastqc.html" "$SCRATCH/{pair_id}_2_val_2_fastqc.html" "$ROOT/results/trimgalore/fastqc/"
+mv "$SCRATCH/{pair_id}_1_val_1_fastqc.zip" "$SCRATCH/{pair_id}_2_val_2_fastqc.zip" "$ROOT/results/trimgalore/fastqc/zips/"
 """
 when = "!config.skip_trimming"
 

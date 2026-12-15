@@ -98,7 +98,8 @@ def igv_files_to_session(XMLOut, ListFile, ReplaceFile, Genome, PathPrefix=""):
         else:
             break
             fin.close()
-    fout = open("igv_files.txt", "w")
+    out_dir = os.path.dirname(XMLOut) or "."
+    fout = open(os.path.join(out_dir, "igv_files.txt"), "w")
     for ifile, colour in fileList:
         fout.write(ifile + "\n")
     fout.close()
