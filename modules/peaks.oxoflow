@@ -139,10 +139,22 @@ trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/macs3/broad_peak/qc
 rm -f {output[0]}
-READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}')
-[ -n "$READS_IN_PEAKS" ] || { echo "[chipseq] frip_score computed no in-peak reads" >&2; exit 1; }
-MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary" | awk '{print $1; exit}')
-[ -n "$MAPPED" ] && [ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score found no mapped reads" >&2; exit 1; }
+if [ -s "{input[2]}" ]; then
+    if ! READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}'); then
+        echo "[chipseq] frip_score: intersectBed failed for {input[0]} and {input[2]}" >&2
+        exit 1
+    fi
+else
+    # Valid zero-peak IP sample (MACS3 called no peaks, empty BED): FRiP is 0.0.
+    READS_IN_PEAKS=0
+fi
+printf '%s' "$READS_IN_PEAKS" | grep -Eq '^[0-9]+([.][0-9]+)?$' || { echo "[chipseq] frip_score: invalid in-peak read count '$READS_IN_PEAKS'" >&2; exit 1; }
+if ! MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary" | awk '{print $1; exit}'); then
+    echo "[chipseq] frip_score: samtools flagstat found no mapped count for {input[0]}" >&2
+    exit 1
+fi
+printf '%s' "$MAPPED" | grep -Eq '^[0-9]+$' || { echo "[chipseq] frip_score: invalid mapped-read count '$MAPPED'" >&2; exit 1; }
+[ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score found no mapped reads" >&2; exit 1; }
 awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { printf "%s\\t%.10f\\n", ip, a/m }' > "$SCRATCH/frip.txt"
 [ -s "$SCRATCH/frip.txt" ] || { echo "[chipseq] frip_score produced an empty FRiP score" >&2; exit 1; }
 mv "$SCRATCH/frip.txt" {output[0]}
@@ -174,10 +186,22 @@ trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/qc
 rm -f {output[0]}
-READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}')
-[ -n "$READS_IN_PEAKS" ] || { echo "[chipseq] frip_score_narrow computed no in-peak reads" >&2; exit 1; }
-MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary" | awk '{print $1; exit}')
-[ -n "$MAPPED" ] && [ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score_narrow found no mapped reads" >&2; exit 1; }
+if [ -s "{input[2]}" ]; then
+    if ! READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}'); then
+        echo "[chipseq] frip_score_narrow: intersectBed failed for {input[0]} and {input[2]}" >&2
+        exit 1
+    fi
+else
+    # Valid zero-peak IP sample (MACS3 called no peaks, empty BED): FRiP is 0.0.
+    READS_IN_PEAKS=0
+fi
+printf '%s' "$READS_IN_PEAKS" | grep -Eq '^[0-9]+([.][0-9]+)?$' || { echo "[chipseq] frip_score_narrow: invalid in-peak read count '$READS_IN_PEAKS'" >&2; exit 1; }
+if ! MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary" | awk '{print $1; exit}'); then
+    echo "[chipseq] frip_score_narrow: samtools flagstat found no mapped count for {input[0]}" >&2
+    exit 1
+fi
+printf '%s' "$MAPPED" | grep -Eq '^[0-9]+$' || { echo "[chipseq] frip_score_narrow: invalid mapped-read count '$MAPPED'" >&2; exit 1; }
+[ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score_narrow found no mapped reads" >&2; exit 1; }
 awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { printf "%s\\t%.10f\\n", ip, a/m }' > "$SCRATCH/frip.txt"
 [ -s "$SCRATCH/frip.txt" ] || { echo "[chipseq] frip_score_narrow produced an empty FRiP score" >&2; exit 1; }
 mv "$SCRATCH/frip.txt" {output[0]}

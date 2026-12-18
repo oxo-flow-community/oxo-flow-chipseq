@@ -7,7 +7,9 @@ inputs, preserves numeric read counts, writes the declared outputs, and
 supports STUB_<TOOL>_FAIL=1 / STUB_<TOOL>_NOOUT=1 failure injection.
 """
 import gzip
+import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -19,8 +21,8 @@ ARGS = sys.argv[1:]
 def log_args():
     dst = os.environ.get("STUB_ARGS_LOG")
     if dst:
-        with open(dst, "a") as fh:
-            fh.write(TOOL + " " + " ".join(ARGS) + "\n")
+        with open(dst, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"tool": TOOL, "argv": ARGS}) + "\n")
 
 
 def env_flag(tool, kind):
@@ -173,16 +175,55 @@ if TOOL == "samtools":
     rest = ARGS[1:]
     if sub == "view":
         out = opt_value("-o", None)
+        un_out = opt_value("-U", None)
         pos = positionals(skip_values={"-o", "-@", "-F", "-f", "-q", "-L", "-U", "--threads"}, argv=rest)
         inp = pos[-1] if pos else "-"
-        text = read_text(inp)
-        if "-F" in rest and "0x0100" in rest:
-            lines = [ln for ln in text.splitlines() if "flag=256" not in ln]
-            text = "\n".join(lines) + ("\n" if lines else "")
+        # Faithful-enough samtools view filter model (sam_view.c 1.17):
+        # -F/-f/-q/-L rejections ALL go to -U; headers are emitted to both.
+        flag_off = 0
+        for s in opt_values("-F"):
+            flag_off |= int(s, 0)
+        flag_on = 0
+        for s in opt_values("-f"):
+            flag_on |= int(s, 0)
+        min_q = int(opt_value("-q", "0"), 0)
+        bed = opt_value("-L", None)
+        intervals = {}
+        if bed:
+            for line in read_text(bed).splitlines():
+                if not line.strip() or line.startswith(("#", "track", "browser")):
+                    continue
+                f = line.split("\t")
+                if len(f) >= 3:
+                    intervals.setdefault(f[0], []).append((int(f[1]), int(f[2])))
+        lines = read_text(inp).splitlines()
+        headers = [ln for ln in lines if ln.startswith("@") or ln.startswith("RGHEADER|")]
+        selected, rejected = [], []
+        for ln in lines:
+            if not ln.strip() or ln.startswith("@") or ln.startswith("RGHEADER|"):
+                continue
+            m = re.search(r"\bflag=(0x[0-9a-fA-F]+|\d+)", ln)
+            flag = int(m.group(1), 0) if m else 0
+            m = re.search(r"\bmapq=(\d+)", ln)
+            mapq = int(m.group(1)) if m else 60
+            m = re.search(r"\bchr=(\S+)", ln)
+            chrom = m.group(1) if m else "chr1"
+            m = re.search(r"\bstart=(\d+)", ln)
+            start = int(m.group(1)) if m else 1
+            m = re.search(r"\bend=(\d+)", ln)
+            end = int(m.group(1)) if m else start + 1
+            ok = (flag & flag_off) == 0 and (flag & flag_on) == flag_on and mapq >= min_q
+            if ok and intervals:
+                ok = any(start < be and end > bs for bs, be in intervals.get(chrom, []))
+            (selected if ok else rejected).append(ln)
+        sel_text = "\n".join(headers + selected) + ("\n" if headers or selected else "")
+        rej_text = "\n".join(headers + rejected) + ("\n" if headers or rejected else "")
         if out:
-            write(out, text)
+            write(out, sel_text)
         else:
-            sys.stdout.write(text)
+            sys.stdout.write(sel_text)
+        if un_out:
+            write(un_out, rej_text)
         sys.exit(0)
     if sub == "sort":
         out = opt_value("-o", None)
@@ -328,7 +369,17 @@ if TOOL == "mergeBed":
     lines = [ln for ln in sys.stdin.read().splitlines() if ln.strip()]
     if lines:
         fields = lines[0].split("\t")
-        sys.stdout.write("\t".join(fields[:3] + [fields[3] if len(fields) > 3 else "0"]) + "\n")
+        while len(fields) < 10:
+            fields.append("0")
+        narrow = False
+        cval = opt_value("-c", "")
+        if cval.strip().endswith(",10"):
+            narrow = True
+        out = [fields[0], fields[1], fields[2], fields[1], fields[2], fields[3],
+               fields[4], fields[5], fields[6], fields[7], fields[8]]
+        if narrow:
+            out.append(fields[9])
+        sys.stdout.write("\t".join(out) + "\n")
     sys.exit(0)
 
 if TOOL == "sortBed":
@@ -486,6 +537,7 @@ if TOOL == "STAR":
         write(gdir / "SA", "SA\n")
         write(gdir / "SAindex", "SAindex\n")
         write(gdir / "genomeParameters.txt", "stub\n")
+        write(gdir / "chrNameLength.txt", "chr1\t20000\nchr2\t10000\n")
         sys.exit(0)
     names = read_names(opt_value("--readFilesIn", ""))
     rg_tokens = []
@@ -494,12 +546,29 @@ if TOOL == "STAR":
         while idx < len(ARGS) and not ARGS[idx].startswith("--"):
             rg_tokens.append(ARGS[idx])
             idx += 1
-    rg_header = ("RGHEADER|@RG\\t" + "\\t".join(tok.strip("\x27") for tok in rg_tokens)) if rg_tokens else "RGHEADER|@RG\\tID:star"
+    # STAR 2.6.1d ParameterInfo strips double quotes, never single quotes:
+    # keep the exact argv tokens so a literal quote reaches the @RG line unfixed.
+    rg_header = ("RGHEADER|@RG\\t" + "\\t".join(tok.strip(chr(34)) for tok in rg_tokens)) if rg_tokens else "RGHEADER|@RG\\tID:star"
     lines = [rg_header] + [f"READ\t{n}\tflag=0" for n in names]
     write(f"{prefix}Aligned.out.bam", "\n".join(lines) + "\n")
     for suf in ("Log.final.out", "Log.out", "Log.progress.out", "SJ.out.tab"):
         write(f"{prefix}{suf}", "stub star log\n")
     sys.exit(0)
+
+
+if TOOL == "bamtools":
+    log_args()
+    if fail_or_noout("bamtools"):
+        sys.exit(0)
+    inp = opt_value("-in", None)
+    out = opt_value("-out", None)
+    if inp and out:
+        write(out, read_text(inp))
+    sys.exit(0)
+
+if TOOL == "gawk":
+    awk = "/usr/bin/awk" if Path("/usr/bin/awk").exists() else "awk"
+    os.execvp(awk, [awk] + ARGS)
 
 print(f"stub dispatcher: unhandled tool {TOOL} args={ARGS}", file=sys.stderr)
 sys.exit(1)

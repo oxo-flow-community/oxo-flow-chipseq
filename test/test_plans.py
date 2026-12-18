@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Engine plan-matrix tests (dry-run --json): default, library fan-out, every
 skip toggle, aligner branches, narrow and multi-antibody/narrow-multi."""
+import ast
+import json
+import re
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,7 +26,8 @@ def _plan(args=()):
 def assert_not_run(plan, name):
     r = H.rule_map(plan).get(name)
     if r is not None:
-        assert r["status"] == "skip", f"{name}: expected skip/absent, got {r["status"]}"
+        st = r["status"]
+        assert st == "skip", f"{name}: expected skip/absent, got {st}"
 
 
 @test
@@ -178,8 +181,9 @@ def narrow_and_multiantibody_plan():
     for r in ("consensus::macs3_consensus", "report::igv", "report::multiqc"):
         assert_not_run(p, r)
     igv = H.run_rule(p, "report::igv_multi")["command"]
-    assert "metadata_file" not in igv  # path was substituted
+    assert "{config.metadata_file}" not in igv  # path was substituted
     assert "test/fixtures/samples.tsv" in igv
+    assert "scripts/metadata_antibodies.py" in igv
     assert "antibodies.txt" in igv and "while IFS= read -r abname" in igv
     # no whole-tree find / stale file scan remains
     assert "find results" not in igv and "find . " not in igv
@@ -264,27 +268,25 @@ def save_macs_pileup_plan():
 
 @test
 def static_contracts():
-    main = tomllib.loads((H.ROOT / "main.oxoflow").read_text(encoding="utf-8"))
-    assert main["workflow"]["metadata_file"] == main["config"]["metadata_file"]
-    assert main["config"]["fasta"].endswith("genome.fa")
-    rule_count = len(main.get("rules", []))
+    # No tomllib dependency: parse the small static contract surface textually so
+    # the suite runs on older Python 3 too (all test files are 3.8-grammar clean).
+    main = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+    meta_paths = re.findall(r'^metadata_file\s*=\s*"([^"]+)"', main, re.M)
+    assert len(meta_paths) == 2 and meta_paths[0] == meta_paths[1], meta_paths
+    assert (H.ROOT / meta_paths[0]).exists()
+    assert 'fasta = "test/fixtures/references/genome.fa"' in main
+    rule_count = len(re.findall(r"^\[\[rules\]\]$", main, re.M))
     for mod in sorted((H.ROOT / "modules").glob("*.oxoflow")):
         if mod.name.startswith("._"):
             continue
-        data = tomllib.loads(mod.read_text(encoding="utf-8"))
-        rule_count += len(data.get("rules", []))
-    meta = __import__("json").loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
+        text = mod.read_text(encoding="utf-8")
+        rule_count += len(re.findall(r"^\[\[rules\]\]$", text, re.M))
+        for env_rel in re.findall(r'^conda\s*=\s*"([^"]+)"', text, re.M):
+            assert (H.ROOT / env_rel).exists(), (mod.name, env_rel)
+    meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
     assert meta["rule_count"] == rule_count == 84, (meta["rule_count"], rule_count)
     assert meta["installation"]["engine"] == "oxo-flow >= 0.36.1"
     # every declared env spec exists and pins every non-pip dependency
-    for mod in sorted((H.ROOT / "modules").glob("*.oxoflow")):
-        if mod.name.startswith("._"):
-            continue
-        data = tomllib.loads(mod.read_text(encoding="utf-8"))
-        for r in data.get("rules", []):
-            env = r.get("environment") or {}
-            if "conda" in env:
-                assert (H.ROOT / env["conda"]).exists(), (r["name"], env["conda"])
     for spec in sorted((H.ROOT / "envs").glob("*.yaml")):
         if spec.name.startswith("._"):
             continue
@@ -305,6 +307,22 @@ def static_contracts():
                 assert "=" in pkg and "<" not in pkg and ">" not in pkg and "!=" not in pkg, (
                     f"unpinned package in {spec.name}: {pkg}"
                 )
+    star_env = (H.ROOT / "envs" / "star.yaml").read_text(encoding="utf-8")
+    assert "gawk=5.1.0" in star_env
+    # new helper scripts and the test suite must stay importable on Python 3.8 grammar
+    for p in list((H.ROOT / "test").glob("*.py")) + list((H.ROOT / "test" / "stubs").glob("*.py")) + [
+        H.ROOT / "scripts" / "metadata_antibodies.py",
+        H.ROOT / "scripts" / "multiqc_config_with_library.py",
+    ]:
+        ast.parse(p.read_text(encoding="utf-8"), feature_version=(3, 8))
+    # MultiQC static config no longer hardcodes the default library suffix;
+    # the per-run helper injects the configured single-library cleanup regex.
+    mqc_assets = (H.ROOT / "assets" / "multiqc_config.yml").read_text(encoding="utf-8")
+    assert '.Lb' not in mqc_assets
+    for rel in ("modules/report.oxoflow", "modules/report_multi.oxoflow"):
+        text = (H.ROOT / rel).read_text(encoding="utf-8")
+        assert "scripts/multiqc_config_with_library.py" in text
+        assert "scripts/metadata_antibodies.py" in text or rel.endswith("report.oxoflow")
 
 def main():
     failed = 0

@@ -48,7 +48,8 @@ done
 : > "$SCRATCH/replace_paths.txt"
 ERR=0
 if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups}" = "true" ] || [ "{config.replicates_exist}" = "true" ]; }; then
-    awk -F '\\t' 'NR > 1 && $1 != "" && $2 != "" { print $2 }' "{config.metadata_file}" | sort -u > "$SCRATCH/antibodies.txt"
+    python3 scripts/metadata_antibodies.py "{config.metadata_file}" > "$SCRATCH/antibodies.txt"
+    [ -s "$SCRATCH/antibodies.txt" ] || { echo "[chipseq] igv_multi: metadata_file has no current antibody rows: {config.metadata_file}" >&2; exit 1; }
     while IFS= read -r abname; do
         [ -n "$abname" ] || continue
         d="results/bwa/merged_library/macs3/broad_peak/consensus/$abname"
@@ -67,6 +68,14 @@ if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups
             ERR=1
         fi
     done < "$SCRATCH/antibodies.txt"
+    for bed_found in results/bwa/merged_library/macs3/broad_peak/consensus/*/*.consensus_peaks.bed; do
+        [ -e "$bed_found" ] || continue
+        ab_found=${bed_found%/*}; ab_found=${ab_found##*/}
+        if ! grep -Fxq "$ab_found" "$SCRATCH/antibodies.txt"; then
+            echo "[chipseq] igv_multi: consensus output for '$ab_found' is absent from metadata_file (config/workflow metadata_file drift or stale consensus results): {config.metadata_file}" >&2
+            ERR=1
+        fi
+    done
 fi
 [ "$ERR" -eq 0 ] || exit 1
 cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.txt" > "$SCRATCH/igv_files_orig.txt"
@@ -128,7 +137,8 @@ done
 : > "$SCRATCH/replace_paths.txt"
 ERR=0
 if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups}" = "true" ] || [ "{config.replicates_exist}" = "true" ]; }; then
-    awk -F '\\t' 'NR > 1 && $1 != "" && $2 != "" { print $2 }' "{config.metadata_file}" | sort -u > "$SCRATCH/antibodies.txt"
+    python3 scripts/metadata_antibodies.py "{config.metadata_file}" > "$SCRATCH/antibodies.txt"
+    [ -s "$SCRATCH/antibodies.txt" ] || { echo "[chipseq] igv_multi: metadata_file has no current antibody rows: {config.metadata_file}" >&2; exit 1; }
     while IFS= read -r abname; do
         [ -n "$abname" ] || continue
         d="results/bwa/merged_library/macs3/narrow_peak/consensus/$abname"
@@ -147,6 +157,14 @@ if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups
             ERR=1
         fi
     done < "$SCRATCH/antibodies.txt"
+    for bed_found in results/bwa/merged_library/macs3/narrow_peak/consensus/*/*.consensus_peaks.bed; do
+        [ -e "$bed_found" ] || continue
+        ab_found=${bed_found%/*}; ab_found=${ab_found##*/}
+        if ! grep -Fxq "$ab_found" "$SCRATCH/antibodies.txt"; then
+            echo "[chipseq] igv_multi: consensus output for '$ab_found' is absent from metadata_file (config/workflow metadata_file drift or stale consensus results): {config.metadata_file}" >&2
+            ERR=1
+        fi
+    done
 fi
 [ "$ERR" -eq 0 ] || exit 1
 cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.txt" > "$SCRATCH/igv_files_orig.txt"
@@ -198,7 +216,7 @@ mkdir -p results/multiqc/broad_peak
 # Clear stale outputs before running so a failed rerun cannot leave an old report.
 rm -f {output[0]}
 rm -rf results/multiqc/broad_peak/multiqc_data results/multiqc/broad_peak/multiqc_plots
-cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+python3 scripts/multiqc_config_with_library.py --base assets/multiqc_config.yml --out "$SCRATCH/multiqc_config.yml" --libraries "{config.library_ids}"
 "${MQC_CMD[@]}"
 for f in multiqc_report.html multiqc_data multiqc_plots; do
     [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_multi did not produce $f" >&2; exit 1; }
@@ -296,7 +314,7 @@ mkdir -p results/multiqc/narrow_peak
 # Clear stale outputs before running so a failed rerun cannot leave an old report.
 rm -f {output[0]}
 rm -rf results/multiqc/narrow_peak/multiqc_data results/multiqc/narrow_peak/multiqc_plots
-cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+python3 scripts/multiqc_config_with_library.py --base assets/multiqc_config.yml --out "$SCRATCH/multiqc_config.yml" --libraries "{config.library_ids}"
 "${MQC_CMD[@]}"
 for f in multiqc_report.html multiqc_data multiqc_plots; do
     [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_narrow_multi did not produce $f" >&2; exit 1; }

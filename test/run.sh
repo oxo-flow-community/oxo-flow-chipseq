@@ -119,6 +119,7 @@ echo "  per-antibody consensus on; single-antibody consensus off"
 echo "==> plan matrix + executed stub shell tests"
 OXO="$OXO" python3 test/test_plans.py
 OXO="$OXO" python3 test/test_shells.py
+OXO="$OXO" python3 test/test_review_fixes.py
 
 echo "==> igv script writes its sidecar beside the session, not in cwd"
 mkdir -p "$TMPBASE/igv/work"

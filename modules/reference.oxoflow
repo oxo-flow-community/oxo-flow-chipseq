@@ -92,16 +92,21 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_genomegenerate.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-mkdir -p results/star/index
-rm -f results/star/index/SA results/star/index/SAindex results/star/index/genomeParameters.txt
+rm -rf results/star/index
+mkdir -p "$SCRATCH/index"
 # Genome size for --genomeSAindexNbases comes from the provided .fai
 # (upstream re-derives it with `samtools faidx` in its workdir; this port
 # consumes the supplied index so the reference files are never touched).
 NUM_BASES=`gawk '{sum = sum + $2}END{if ((log(sum)/log(2))/2 - 1 > 14) {printf "%.0f", 14} else {printf "%.0f", (log(sum)/log(2))/2 - 1}}' {config.fai}`
 LIMIT=$(( {effective_memory_mb} * 1024 * 1024 - 100000000 ))
-STAR --runMode genomeGenerate --genomeDir results/star/index/ --genomeFastaFiles {config.fasta} --sjdbGTFfile {config.gtf} --runThreadN {threads} --genomeSAindexNbases $NUM_BASES --limitGenomeGenerateRAM $LIMIT
-for f in results/star/index/SA results/star/index/SAindex results/star/index/genomeParameters.txt; do
-    [ -s "$f" ] || { echo "[chipseq] star_genomegenerate did not produce $f" >&2; exit 1; }
+STAR --runMode genomeGenerate --genomeDir "$SCRATCH/index/" --genomeFastaFiles {config.fasta} --sjdbGTFfile {config.gtf} --runThreadN {threads} --genomeSAindexNbases $NUM_BASES --limitGenomeGenerateRAM $LIMIT
+for f in SA SAindex genomeParameters.txt; do
+    [ -s "$SCRATCH/index/$f" ] || { echo "[chipseq] star_genomegenerate did not produce $f" >&2; exit 1; }
+done
+mkdir -p results/star
+mv "$SCRATCH/index" results/star/index
+for f in SA SAindex genomeParameters.txt; do
+    [ -s "results/star/index/$f" ] || { echo "[chipseq] star_genomegenerate did not publish $f" >&2; exit 1; }
 done
 """
 when = "config.aligner == 'star' && config.make_star_index"
@@ -124,24 +129,23 @@ output = [
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/getchromsizes.XXXXXX")
-trap 'rm -f results/genome/genome.fa; rm -rf "$SCRATCH"' EXIT
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/genome
 # Faithful port of the 2.1.0 CUSTOM_GETCHROMSIZES script
-# (`samtools faidx` + `cut -f 1,2`). The fasta is symlinked into
-# results/genome so faidx writes the .fai next to the symlink in the run
-# tree instead of touching the user's reference files (upstream runs in
-# its own workdir; this port runs in the shared run directory). Upstream
-# names the outputs {fasta}.sizes / {fasta}.fai — this port uses fixed
-# names under results/genome/: point config.chrom_sizes and config.fai at
-# the generated files when make_chrom_sizes = true.
-rm -f results/genome/genome.fa results/genome/genome.fa.fai {output[0]}
-ln -s "$PWD/{config.fasta}" results/genome/genome.fa
-samtools faidx results/genome/genome.fa
-[ -s results/genome/genome.fa.fai ] || { echo "[chipseq] getchromsizes did not produce results/genome/genome.fa.fai" >&2; exit 1; }
-cut -f 1,2 results/genome/genome.fa.fai > "$SCRATCH/chrom.sizes"
+# (`samtools faidx` + `cut -f 1,2`). The fasta is symlinked into the
+# per-rule scratch directory so faidx writes the .fai beside the symlink
+# without touching the user's reference files or the shared run tree
+# (upstream runs in its own workdir). Outputs are validated in scratch and
+# then moved to results/genome/: point config.chrom_sizes and config.fai
+# at the generated files when make_chrom_sizes = true.
+rm -f results/genome/chrom.sizes results/genome/genome.fa.fai
+ln -s "$PWD/{config.fasta}" "$SCRATCH/genome.fa"
+samtools faidx "$SCRATCH/genome.fa"
+[ -s "$SCRATCH/genome.fa.fai" ] || { echo "[chipseq] getchromsizes did not produce genome.fa.fai" >&2; exit 1; }
+cut -f 1,2 "$SCRATCH/genome.fa.fai" > "$SCRATCH/chrom.sizes"
 [ -s "$SCRATCH/chrom.sizes" ] || { echo "[chipseq] getchromsizes produced an empty chrom.sizes" >&2; exit 1; }
 mv "$SCRATCH/chrom.sizes" {output[0]}
-rm -f results/genome/genome.fa
+mv "$SCRATCH/genome.fa.fai" {output[1]}
 """
 when = "config.make_chrom_sizes"
 
@@ -174,9 +178,13 @@ mkdir -p results/bwa/index
 # the index by `find -name "*.amb"`, so the prefix is transparent. Set
 # config.bwa_index to results/bwa/index when make_bwa_index = true.
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}
-bwa index -p results/bwa/index/genome {config.fasta}
+bwa index -p "$SCRATCH/genome" {config.fasta}
+for ext in amb ann bwt pac sa; do
+    [ -s "$SCRATCH/genome.$ext" ] || { echo "[chipseq] bwa_index_build did not produce genome.$ext" >&2; exit 1; }
+done
+mv "$SCRATCH/genome.amb" "$SCRATCH/genome.ann" "$SCRATCH/genome.bwt" "$SCRATCH/genome.pac" "$SCRATCH/genome.sa" results/bwa/index/
 for f in {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}; do
-    [ -s "$f" ] || { echo "[chipseq] bwa_index_build did not produce $f" >&2; exit 1; }
+    [ -s "$f" ] || { echo "[chipseq] bwa_index_build did not publish $f" >&2; exit 1; }
 done
 """
 when = "config.aligner == 'bwa' && config.make_bwa_index"
@@ -212,9 +220,13 @@ mkdir -p results/bowtie2/index
 # base is transparent. Set config.bowtie2_index to results/bowtie2/index
 # when make_bowtie2_index = true.
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
-bowtie2-build --threads {threads} {config.fasta} results/bowtie2/index/genome
+bowtie2-build --threads {threads} {config.fasta} "$SCRATCH/genome"
+for ext in 1.bt2 2.bt2 3.bt2 4.bt2 rev.1.bt2 rev.2.bt2; do
+    [ -s "$SCRATCH/genome.$ext" ] || { echo "[chipseq] bowtie2_index_build did not produce genome.$ext" >&2; exit 1; }
+done
+mv "$SCRATCH/genome.1.bt2" "$SCRATCH/genome.2.bt2" "$SCRATCH/genome.3.bt2" "$SCRATCH/genome.4.bt2" "$SCRATCH/genome.rev.1.bt2" "$SCRATCH/genome.rev.2.bt2" results/bowtie2/index/
 for f in {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}; do
-    [ -s "$f" ] || { echo "[chipseq] bowtie2_index_build did not produce $f" >&2; exit 1; }
+    [ -s "$f" ] || { echo "[chipseq] bowtie2_index_build did not publish $f" >&2; exit 1; }
 done
 """
 when = "config.aligner == 'bowtie2' && config.make_bowtie2_index"
@@ -242,8 +254,9 @@ mkdir -p results/chromap/index
 # config.chromap_index to results/chromap/index/genome.index when
 # make_chromap_index = true.
 rm -f {output[0]}
-chromap -i -t {threads} -r {config.fasta} -o results/chromap/index/genome.index
-[ -s {output[0]} ] || { echo "[chipseq] chromap_index_build produced an empty index" >&2; exit 1; }
+chromap -i -t {threads} -r {config.fasta} -o "$SCRATCH/genome.index"
+[ -s "$SCRATCH/genome.index" ] || { echo "[chipseq] chromap_index_build produced an empty index" >&2; exit 1; }
+mv "$SCRATCH/genome.index" {output[0]}
 """
 when = "config.aligner == 'chromap' && config.make_chromap_index"
 

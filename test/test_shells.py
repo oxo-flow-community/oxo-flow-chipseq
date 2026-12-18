@@ -46,6 +46,12 @@ def _setup(tmp):
     return ws, bin_dir, H.shell_env(bin_dir)
 
 
+def _me(env, extra):
+    out = dict(env)
+    out.update(extra)
+    return out
+
+
 def _read(path):
     p = Path(path)
     return p.read_text(encoding="utf-8") if p.exists() else ""
@@ -138,11 +144,11 @@ def read_qc_stale_cleanup_failure_injection_and_rerun():
         H.write_fastq_gz(raw / "S1_REP1.Lb_R1.fastq.gz", ["r0", "r1", "r2"])
         H.write_fastq_gz(raw / "S1_REP1.Lb_R2.fastq.gz", ["r0", "r1", "r2"])
         _write(ws / out1, "STALE\n")
-        proc = H.run_shell(tcmd, ws, env | {"STUB_TRIM_GALORE_FAIL": "1"})
+        proc = H.run_shell(tcmd, ws, _me(env, {"STUB_TRIM_GALORE_FAIL": "1"}))
         assert proc.returncode != 0
         assert not (ws / out1).exists(), "stale trimmed output survived a failed rerun"
         _write(ws / out1, "STALE\n")
-        proc = H.run_shell(tcmd, ws, env | {"STUB_TRIM_GALORE_NOOUT": "1"})
+        proc = H.run_shell(tcmd, ws, _me(env, {"STUB_TRIM_GALORE_NOOUT": "1"}))
         assert proc.returncode != 0, "missing outputs were not rejected"
         assert not (ws / out1).exists()
         _write(ws / out1, "STALE\n")
@@ -153,7 +159,7 @@ def read_qc_stale_cleanup_failure_injection_and_rerun():
         _write(ws / out1, "STALE\n")
         mutated = "\n".join(ln for ln in tcmd.splitlines() if not ln.startswith("rm -f results/trimgalore/S1_REP1.Lb_1_val_1"))
         assert mutated != tcmd
-        proc = H.run_shell(mutated, ws, env | {"STUB_TRIM_GALORE_FAIL": "1"})
+        proc = H.run_shell(mutated, ws, _me(env, {"STUB_TRIM_GALORE_FAIL": "1"}))
         assert proc.returncode != 0
         assert (ws / out1).exists() and b"STALE" in (ws / out1).read_bytes()
 
@@ -193,7 +199,7 @@ def aligner_branches_select_raw_or_trimmed_reads():
                 H.write_fastq_gz(raw / "S1_REP1_R2.fastq.gz", ["a0", "a1"])
                 if not skip_trim:
                     tcmd = H.run_rule(plan, "qc::trimgalore_library_Lb_S1_REP1")["command"]
-                    H.run_shell(tcmd, ws, env | {"STUB_ARGS_LOG": str(Path(tmp) / f"trim-{aligner}.log")}, expect_rc=0)
+                    H.run_shell(tcmd, ws, _me(env, {"STUB_ARGS_LOG": str(Path(tmp) / f"trim-{aligner}.log")}), expect_rc=0)
                     expect_fq = "results/trimgalore/S1_REP1.Lb_1_val_1.fq.gz"
                 else:
                     expect_fq = "S1_REP1_R1.fastq.gz"
@@ -252,7 +258,7 @@ def frip_numeric_and_peak_shells():
         assert proc.returncode != 0 and "invalid genome size" in proc.stderr
         _write(ws / "results/khmer/kmers.txt", "20000\n")
         _write(ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak", "STALE\n")
-        proc = H.run_shell(mcmd, ws, env | {"STUB_MACS3_NOOUT": "1"})
+        proc = H.run_shell(mcmd, ws, _me(env, {"STUB_MACS3_NOOUT": "1"}))
         assert proc.returncode != 0
         assert not (ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak").exists()
         # multiqc_custom_peaks numeric peak count
@@ -272,7 +278,7 @@ def frip_numeric_and_peak_shells():
             outs = H.run_rule(plan, rname)["outputs_expanded"]
             for o in outs:
                 assert Path(ws / o).exists() and Path(ws / o).stat().st_size > 0, (rname, o)
-            proc = H.run_shell(rcmd, ws, env | {"STUB_RSCRIPT_NOOUT": "1"})
+            proc = H.run_shell(rcmd, ws, _me(env, {"STUB_RSCRIPT_NOOUT": "1"}))
             assert proc.returncode != 0, f"{rname} accepted missing tool outputs"
 
 
@@ -296,10 +302,10 @@ def multiqc_skip_shell_stale_and_failure():
         assert (base / "multiqc_data/multiqc_general_stats.txt").exists()
         # failed rerun clears the stale report before invoking the tool
         _write(base / "multiqc_report.html", "STALE REPORT\n")
-        proc = H.run_shell(cmd, ws, env | {"STUB_MULTIQC_FAIL": "1"})
+        proc = H.run_shell(cmd, ws, _me(env, {"STUB_MULTIQC_FAIL": "1"}))
         assert proc.returncode != 0
         assert not (base / "multiqc_report.html").exists(), "stale MultiQC report survived a failed rerun"
-        proc = H.run_shell(cmd, ws, env | {"STUB_MULTIQC_NOOUT": "1"})
+        proc = H.run_shell(cmd, ws, _me(env, {"STUB_MULTIQC_NOOUT": "1"}))
         assert proc.returncode != 0
         # skip_consensus_peaks plan still runs the shell with the surviving summary
         pskip, _ = H.plan_dry_run(["--arg", "skip_consensus_peaks=true"])
@@ -392,6 +398,13 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
             _write(d / f"{ab}.consensus_peaks.antibody.txt",
                    f"{ab}.consensus_peaks.bed\tresults/bwa/merged_library/macs3/broad_peak/consensus/{ab}/{ab}.consensus_peaks.bed\n")
         cmd = H.run_rule(pm, "report::igv_multi")["command"]
+        # A stale consensus directory from a sample removed from metadata is
+        # reported fail-closed (never silently enters or silently ignores drift).
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0
+        assert "absent from metadata_file" in proc.stderr and "H3K9me3" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/broad_peak/igv_session.xml").exists()
+        shutil.rmtree(ws / "results/bwa/merged_library/macs3/broad_peak/consensus/H3K9me3")
         H.run_shell(cmd, ws, env, expect_rc=0)
         listed = _read(ws / "results/igv/broad_peak/igv_files_orig.txt").splitlines()
         assert len(listed) == 14, listed
@@ -419,16 +432,19 @@ def reference_gated_and_stale_failclosed():
         H.run_shell(cmd, ws, env, expect_rc=0)
         assert (ws / "results/genome/chrom.sizes").stat().st_size > 0
         assert (ws / "results/genome/genome.fa.fai").stat().st_size > 0
-        assert not (ws / "results/genome/genome.fa").exists()
-        # rerun with a pre-existing stale symlink must not EEXIST
-        (ws / "results/genome/genome.fa").symlink_to(ws / "test/fixtures/references/genome.fa")
-        H.run_shell(cmd, ws, env, expect_rc=0)
-        assert not (ws / "results/genome/genome.fa").exists()
-        # failure injection clears stale outputs and the temporary symlink
+        assert not (ws / "results/genome/genome.fa").exists(), "getchromsizes must not publish a symlink"
+        # rerun overwrites stale declared outputs cleanly
         _write(ws / "results/genome/chrom.sizes", "STALE\n")
-        proc = H.run_shell(cmd, ws, env | {"STUB_SAMTOOLS_FAIL": "1"})
-        assert proc.returncode != 0
+        _write(ws / "results/genome/genome.fa.fai", "STALE\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert "STALE" not in _read(ws / "results/genome/chrom.sizes")
+        # failure injection clears both declared outputs before any tool call
+        _write(ws / "results/genome/chrom.sizes", "STALE\n")
+        _write(ws / "results/genome/genome.fa.fai", "STALE\n")
+        proc = H.run_shell(cmd, ws, _me(env, {"STUB_SAMTOOLS_NOOUT": "1"}))
+        assert proc.returncode != 0 and "did not produce genome.fa.fai" in proc.stderr
         assert not (ws / "results/genome/chrom.sizes").exists()
+        assert not (ws / "results/genome/genome.fa.fai").exists()
         assert not (ws / "results/genome/genome.fa").exists()
     with tempfile.TemporaryDirectory(prefix="chip-ref-idx-") as tmp:
         ws, bin_dir, env = _setup(tmp)
@@ -440,7 +456,7 @@ def reference_gated_and_stale_failclosed():
         assert (ws / "results/bwa/index/genome.amb").stat().st_size > 0
         for o in ("results/bwa/index/genome.amb", "results/bwa/index/genome.bwt"):
             _write(ws / o, "STALE\n")
-        proc = H.run_shell(bcmd, ws, env | {"STUB_BWA_NOOUT": "1"})
+        proc = H.run_shell(bcmd, ws, _me(env, {"STUB_BWA_NOOUT": "1"}))
         assert proc.returncode != 0
         assert not (ws / "results/bwa/index/genome.amb").exists()
         pb, _ = H.plan_dry_run(["--arg", "aligner=bowtie2", "--arg", "make_bowtie2_index=true"])
@@ -484,7 +500,7 @@ def strict_stale_failclosed_sweep_and_mutation():
         for rname, env_var, out_rel in cases:
             cmd = rules[rname]["command"]
             _write(ws / out_rel, "STALE\n")
-            proc = H.run_shell(cmd, ws, env | {env_var: "1"})
+            proc = H.run_shell(cmd, ws, _me(env, {env_var: "1"}))
             assert proc.returncode != 0, f"{rname} accepted missing tool output"
             assert not (ws / out_rel).exists(), f"{rname} left stale output after failure"
         # mutation: deleting the stats_align rm line makes the same stale check fail
@@ -493,7 +509,7 @@ def strict_stale_failclosed_sweep_and_mutation():
         mutated = "\n".join(ln for ln in cmd.splitlines() if not ln.startswith("rm -f results/bwa/library/samtools_stats/S1_REP1.Lb.sorted.bam.stats"))
         assert mutated != cmd
         _write(ws / out_rel, "STALE\n")
-        proc = H.run_shell(mutated, ws, env | {env_var: "1"})
+        proc = H.run_shell(mutated, ws, _me(env, {env_var: "1"}))
         assert proc.returncode != 0
         assert (ws / out_rel).exists() and "STALE" in _read(ws / out_rel)
         # preseq command-log and metrics validation on success (stub writes both)
@@ -516,7 +532,7 @@ def fastqc_shell_multilibrary_and_failclosed():
         out_html = "results/fastqc/S1_REP1.Lb2_1_fastqc.html"
         _write(ws / out_html, "STALE\n")
         cmd = H.run_rule(plan, "qc::fastqc_library_Lb2_S1_REP1")["command"]
-        proc = H.run_shell(cmd, ws, env | {"STUB_FASTQC_FAIL": "1"})
+        proc = H.run_shell(cmd, ws, _me(env, {"STUB_FASTQC_FAIL": "1"}))
         assert proc.returncode != 0
         assert not (ws / out_html).exists(), "stale FastQC output survived a failed rerun"
         H.run_shell(cmd, ws, env, expect_rc=0)

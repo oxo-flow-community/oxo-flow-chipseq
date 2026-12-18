@@ -254,7 +254,7 @@ mkdir -p results/multiqc/broad_peak
 # Clear stale outputs before running so a failed rerun cannot leave an old report.
 rm -f {output[0]}
 rm -rf results/multiqc/broad_peak/multiqc_data results/multiqc/broad_peak/multiqc_plots
-cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+python3 scripts/multiqc_config_with_library.py --base assets/multiqc_config.yml --out "$SCRATCH/multiqc_config.yml" --libraries "{config.library_ids}"
 "${MQC_CMD[@]}"
 for f in multiqc_report.html multiqc_data multiqc_plots; do
     [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc did not produce $f" >&2; exit 1; }
@@ -355,7 +355,7 @@ mkdir -p results/multiqc/narrow_peak
 # Clear stale outputs before running so a failed rerun cannot leave an old report.
 rm -f {output[0]}
 rm -rf results/multiqc/narrow_peak/multiqc_data results/multiqc/narrow_peak/multiqc_plots
-cp assets/multiqc_config.yml "$SCRATCH/multiqc_config.yml"
+python3 scripts/multiqc_config_with_library.py --base assets/multiqc_config.yml --out "$SCRATCH/multiqc_config.yml" --libraries "{config.library_ids}"
 "${MQC_CMD[@]}"
 for f in multiqc_report.html multiqc_data multiqc_plots; do
     [ -e "$SCRATCH/$f" ] || { echo "[chipseq] multiqc_narrow did not produce $f" >&2; exit 1; }

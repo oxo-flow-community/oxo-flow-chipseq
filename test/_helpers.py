@@ -90,6 +90,7 @@ def install_stubs(tmpdir):
         "bedGraphToBigWig", "computeMatrix", "plotProfile", "plotHeatmap",
         "plotFingerprint", "unique-kmers.py", "Rscript", "annotatePeaks.pl",
         "featureCounts", "bowtie2", "bowtie2-build", "chromap", "STAR",
+        "bamtools", "gawk",
     ]
     for name in names:
         link = bin_dir / name

@@ -1,6 +1,10 @@
+# STAR_ALIGN / STAR_GENOMEGENERATE — upstream STAR_GENOMEGENERATE conda spec
+# includes conda-forge::gawk=5.1.0 because the rule shell computes
+# --genomeSAindexNbases with gawk over the FASTA index.
 name: star
 channels:
   - conda-forge
   - bioconda
 dependencies:
   - star=2.6.1d
+  - gawk=5.1.0

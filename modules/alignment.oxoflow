@@ -89,6 +89,7 @@ input = [
     "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
     "{config.raw_dir}/{pair_id}_R1.fastq.gz",
     "{config.raw_dir}/{pair_id}_R2.fastq.gz",
+    "{config.fasta}",
     "{config.star_index}",
 ]
 optional = "any"
@@ -116,14 +117,22 @@ else
     FQ1="$TRIM1"; FQ2="$TRIM2"
     [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] star_align: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
 fi
+[ -n "{config.star_index}" ] && [ -d "{config.star_index}" ] || { echo "[chipseq] star_align: star_index is empty or not a directory: '{config.star_index}'" >&2; exit 1; }
 # Faithful port of the 2.1.0 STAR_ALIGN module: no ext.args, so STAR runs
 # with its defaults (no --alignIntronMax / --alignEndsType, unlike the BWA
-# branch); --outSAMtype BAM Unsorted is appended by the module. The RG line
-# carries only ID/SM (+ CN when seq_center is set), exactly as upstream.
-RG="--outSAMattrRGline ID:{pair_id}.{library} 'SM:{pair_id}'"
-[ -n "{config.seq_center}" ] && RG="--outSAMattrRGline ID:{pair_id}.{library} 'SM:{pair_id}' 'CN:{config.seq_center}'"
+# branch); --outSAMtype BAM Unsorted is appended by the module. The RG argv
+# carries ID, optional CN, and SM as separate shell words (upstream writes
+# shell quotes around the tags so bash strips them before exec; using an argv
+# array achieves the same without STAR seeing literal quotes and preserves
+# spaces inside a CN value). STAR 2.6.1d strips only double quotes while
+# parsing ParameterInfo, so literal single quotes would corrupt the @RG line.
+RG_ARGS=(--outSAMattrRGline "ID:{pair_id}.{library}")
+if [ -n "{config.seq_center}" ]; then
+    RG_ARGS+=("CN:{config.seq_center}")
+fi
+RG_ARGS+=("SM:{pair_id}")
 mkdir -p results/bwa/library/log
-STAR --genomeDir {config.star_index} --readFilesIn "$FQ1" "$FQ2" --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted $RG
+STAR --genomeDir {config.star_index} --readFilesIn "$FQ1" "$FQ2" --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted "${RG_ARGS[@]}"
 # STAR_ALIGN emits Aligned.out.bam under its workdir; renaming to the
 # .Lb.bam name keeps the whole downstream chain (sort/merge/markdup/peaks)
 # shared with the BWA branch. The logs are published for MultiQC, which
@@ -291,7 +300,9 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_align.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]}
-samtools cat --threads {threads} {input[0]} | samtools sort -T "$SCRATCH/sort" --threads {threads} -o {output[0]} -
+samtools cat --threads {threads} {input[0]} | samtools sort -T "$SCRATCH/sort" --threads {threads} -o "$SCRATCH/out.bam" -
+[ -s "$SCRATCH/out.bam" ] || { echo "[chipseq] sort_align produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/out.bam" {output[0]}
 """
 
 [rules.resources]
