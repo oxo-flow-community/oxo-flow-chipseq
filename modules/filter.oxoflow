@@ -116,7 +116,13 @@ description = "Index filtered BAM (nf-core/samtools/index)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai"]
 shell = """
-samtools index -@ $(({threads} - 1)) {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]}
+samtools index -@ $(({threads} - 1)) {input[0]} "$SCRATCH/out.bai"
+[ -s "$SCRATCH/out.bai" ] || { echo "[chipseq] index_filter produced an empty index" >&2; exit 1; }
+mv "$SCRATCH/out.bai" {output[0]}
 """
 
 [rules.resources]
@@ -136,8 +142,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.stats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools stats --threads {threads} --reference {config.fasta} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools stats --threads {threads} --reference {config.fasta} {input[0]} > "$SCRATCH/out.stats"
+[ -s "$SCRATCH/out.stats" ] || { echo "[chipseq] stats_filter produced an empty stats report" >&2; exit 1; }
+mv "$SCRATCH/out.stats" {output[0]}
 """
 
 [rules.resources]
@@ -156,8 +168,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.flagstat"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools flagstat --threads {threads} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools flagstat --threads {threads} {input[0]} > "$SCRATCH/out.flagstat"
+[ -s "$SCRATCH/out.flagstat" ] || { echo "[chipseq] flagstat_filter produced an empty flagstat" >&2; exit 1; }
+mv "$SCRATCH/out.flagstat" {output[0]}
 """
 
 [rules.resources]
@@ -176,8 +194,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.idxstats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools idxstats --threads $(({threads} - 1)) {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools idxstats --threads $(({threads} - 1)) {input[0]} > "$SCRATCH/out.idxstats"
+[ -s "$SCRATCH/out.idxstats" ] || { echo "[chipseq] idxstats_filter produced an empty idxstats" >&2; exit 1; }
+mv "$SCRATCH/out.idxstats" {output[0]}
 """
 
 [rules.resources]
@@ -196,8 +220,16 @@ output = [
     "results/bwa/merged_library/preseq/{pair_id}.mLb.mkD.command.log",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/preseq
-preseq lc_extrap -verbose -bam -seed 1 -pe -output {output[0]} {input[0]} 2> {output[1]}
+rm -f {output[0]} {output[1]}
+preseq lc_extrap -verbose -bam -seed 1 -pe -output "$SCRATCH/lc_extrap.txt" {input[0]} 2> "$SCRATCH/command.log"
+[ -s "$SCRATCH/lc_extrap.txt" ] || { echo "[chipseq] preseq produced an empty lc_extrap output" >&2; exit 1; }
+[ -e "$SCRATCH/command.log" ] || { echo "[chipseq] preseq did not produce its command log" >&2; exit 1; }
+mv "$SCRATCH/lc_extrap.txt" {output[0]}
+mv "$SCRATCH/command.log" {output[1]}
 """
 when = "!config.skip_preseq"
 

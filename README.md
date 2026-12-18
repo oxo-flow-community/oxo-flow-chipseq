@@ -69,8 +69,12 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   (`make_bwa_index` / `make_bowtie2_index` / `make_chromap_index` /
   `make_star_index`), then point the config key at the generated
   `results/...` path
-- raw paired-end FASTQ reads (`raw_dir`, named `raw/{pair_id}_R{1,2}.fastq.gz`)
-  with sample metadata declared in `[[pairs]]` and `ip_ids`
+- raw paired-end FASTQ reads per library (`raw_dir`, named
+  `raw/{pair_id}.{library}_R{1,2}.fastq.gz`, e.g.
+  `raw/S1_REP1.Lb_R1.fastq.gz`; the legacy single-library pair
+  `raw/{pair_id}_R{1,2}.fastq.gz` is accepted only when `library_ids` has
+  one entry, the default `Lb`) with sample metadata declared in `[[pairs]]`
+  and `ip_ids`
 
 **Compute** — the largest rules (`bwa_mem`, `bowtie2_align`, `star_align`,
 `trimgalore`, `star_genomegenerate`) request 12 threads and 72 GB of memory,
@@ -132,43 +136,43 @@ ported are listed with reasons.
 
 | Upstream process | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
-| FASTQ_FASTQC_UMITOOLS_TRIMGALORE → FASTQC | `fastqc` | fastqc 0.12.1 | identical command (`--quiet --threads --memory`, 10GB cap); UMITOOLS_EXTRACT branch not ported (`with_umi=false` by default) |
-| FASTQ_FASTQC_UMITOOLS_TRIMGALORE → TRIMGALORE | `trimgalore` | trim-galore 0.6.7 | identical (`--fastqc --cores n-4 --paired --gzip`, conditional `--nextseq/--clip_r1/--clip_r2/--three_prime_clip_*`) |
-| BWA_MEM | `bwa_mem` | bwa 0.7.17, samtools 1.17 | identical (`-M -R '@RG...'`, secondary filter `-F 0x0100`, `-t` cores, `samtools sort`); sort temp uses a per-rule scratch `-T "$SCRATCH/sort"` (not cwd); index lookup via `find` over `config.bwa_index`, same as upstream; gated on `aligner='bwa'` |
+| FASTQ_FASTQC_UMITOOLS_TRIMGALORE → FASTQC | `fastqc` | fastqc 0.12.1 | identical command (`--quiet --threads --memory`, 10GB cap) per library: reads `raw/{pair_id}.{library}_R{1,2}.fastq.gz` (or the legacy pair when `library_ids` has one entry) and writes `results/fastqc/{pair_id}.{library}_*`; UMITOOLS_EXTRACT branch not ported (`with_umi=false` by default) |
+| FASTQ_FASTQC_UMITOOLS_TRIMGALORE → TRIMGALORE | `trimgalore` | trim-galore 0.6.7 | identical (`--fastqc --cores n-4 --paired --gzip`, conditional `--nextseq/--clip_r1/--clip_r2/--three_prime_clip_*`) per library, writing `results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz` / `_2_val_2.fq.gz`; with `skip_trimming=true` aligners read raw FASTQs directly (upstream skips TRIMGALORE) |
+| BWA_MEM | `bwa_mem` | bwa 0.7.17, samtools 1.17 | identical (`-M -R '@RG...'`, secondary filter `-F 0x0100` — supplementary `0x800` records are retained, matching upstream; covered by the stub tests — `-t` cores, `samtools sort`); RG `ID`/`LB` include `{library}` so merged read groups stay distinct; reads per-library trimmed FASTQs (or raw FASTQs under `skip_trimming=true`); sort temp uses a per-rule scratch `-T "$SCRATCH/sort"` (not cwd); index lookup via `find` over `config.bwa_index`, same as upstream; gated on `aligner='bwa'` |
 | STAR_GENOMEGENERATE (local) | `star_genomegenerate` | star 2.6.1d | gated (`aligner='star' && make_star_index`); identical command (`--genomeSAindexNbases` awk over the `.fai`); index written to `results/star/index/` |
-| STAR_ALIGN (local) | `star_align` | star 2.6.1d | gated (`aligner='star'`); identical command (defaults + `--outSAMtype BAM Unsorted`, RG line with ID/SM + conditional CN); `Aligned.out.bam` renamed to `{pair_id}.{library}.bam` so the shared downstream chain is reused; logs published library-keyed as `results/bwa/library/log/{pair_id}.{library}.Log.*` for MultiQC auto-discovery (each library instance writes its own log set) |
-| BOWTIE2_ALIGN | `bowtie2_align` | bowtie2 2.5.2, samtools 1.18 | gated (`aligner='bowtie2'`); identical command (`find`-located index with `.bt2l` fallback, paired-end `-1/-2`, `--threads`, RG flags `--rg-id/--rg` with `SM` minus `_T\d+` + conditional `CN`, `sort_bam=false`/`save_unaligned=false` so `samtools view` emits the BAM directly); stderr teed to `{pair_id}.Lb.bowtie2.log`, published under `results/bwa/library/log/` for MultiQC auto-discovery (upstream drops the log — no MultiQC bowtie2 section there) |
-| CHROMAP_CHROMAP | `chromap_align` | chromap 0.2.6, samtools 1.20 | gated (`aligner='chromap'`); identical command (`-l 2000 --low-mem --SAM -t -x -r -1/-2`, then `samtools addreplacerg -r '@RG...'` + `samtools view -bh`); barcodes/whitelist/chr-order inputs are empty upstream (`[]`), so no such flags |
-| BAM_SORT_STATS_SAMTOOLS (library, SAMTOOLS_SORT + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `sort_align` + `index_align` + `stats_align`/`flagstat_align`/`idxstats_align` | samtools 1.17 | identical commands (`samtools cat \| samtools sort` pipeline, `samtools index -@`, stats/flagstat/idxstats) |
-| PICARD_MERGESAMFILES_LIBRARY | `mergesamfiles` | picard 3.2.0 | per-library chain via the `library` [[values]] table (`values_from = "config.library_ids"`, default `Lb` = single-library byte-identical); `--arg library_ids=Lb,Lb2` fans aligner/sort/index/QC per library and MergeSamFiles gathers every library into the per-pair mLb BAM (upstream multi-library branch); the merge inputs use a `{lib}` wildcard (not `{library}`, so the rule stays one aggregation instance per pair_id) and `--TMP_DIR "$SCRATCH"`; the single-library symlink fast-path is subsumed — MergeSamFiles over one input produces the same mLb output |
+| STAR_ALIGN (local) | `star_align` | star 2.6.1d | gated (`aligner='star'`); identical command (defaults + `--outSAMtype BAM Unsorted`, RG line with ID/SM + conditional CN, ID includes `{library}`); `Aligned.out.bam` renamed to `{pair_id}.{library}.bam` so the shared downstream chain is reused; logs published library-keyed as `results/bwa/library/log/{pair_id}.{library}.Log.*` for MultiQC auto-discovery (each library instance writes its own log set) |
+| BOWTIE2_ALIGN | `bowtie2_align` | bowtie2 2.5.2, samtools 1.18 | gated (`aligner='bowtie2'`); identical command (`find`-located index with `.bt2l` fallback, paired-end `-1/-2`, `--threads`, RG flags `--rg-id/--rg` with `ID`/`LB` library-keyed, `SM` minus `_T\d+` + conditional `CN`, `sort_bam=false`/`save_unaligned=false` so `samtools view` emits the BAM directly); stderr captured to `{pair_id}.{library}.bowtie2.log` in scratch and published under `results/bwa/library/log/` for MultiQC auto-discovery (upstream drops the log — no MultiQC bowtie2 section there) |
+| CHROMAP_CHROMAP | `chromap_align` | chromap 0.2.6, samtools 1.20 | gated (`aligner='chromap'`); identical command (`-l 2000 --low-mem --SAM -t -x -r -1/-2`, then `samtools addreplacerg -r '@RG...'` + `samtools view -bh`; RG `ID`/`LB` include `{library}`); barcodes/whitelist/chr-order inputs are empty upstream (`[]`), so no such flags |
+| BAM_SORT_STATS_SAMTOOLS (library, SAMTOOLS_SORT + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `sort_align` + `index_align` + `stats_align`/`flagstat_align`/`idxstats_align` | samtools 1.17 | identical commands (`samtools cat \| samtools sort` pipeline, `samtools index -@`, stats/flagstat/idxstats) with library-keyed inputs/outputs (`{pair_id}.{library}`), strict shells, scratch-isolated outputs and non-empty validation; `flagstat_align`/`idxstats_align` consume `{pair_id}.{library}.sorted.bam` (previously hardcoded `.Lb` and broke multi-library runs) |
+| PICARD_MERGESAMFILES_LIBRARY | `mergesamfiles` | picard 3.2.0 | per-library chain via the `library` [[values]] table (`values_from = "config.library_ids"`, default `Lb` = single-library names): read QC, trimming, the aligner and sort/index/QC chain fan per library and consume that library's own FASTQs (`raw/{pair_id}.{library}_R{1,2}.fastq.gz`; legacy `raw/{pair_id}_R{1,2}.fastq.gz` only for a single library) so libraries never align the same reads twice; MergeSamFiles gathers every library's sorted BAM into the per-pair mLb BAM via an `expand_inputs` `{lib}` wildcard (one aggregation instance per pair_id), validates every input BAM non-empty before invoking Picard, and uses `--TMP_DIR "$SCRATCH"`; the single-library symlink fast-path is subsumed — MergeSamFiles over one input produces the same mLb output |
 | BAM_MARKDUPLICATES_PICARD (PICARD_MARKDUPLICATES + SAMTOOLS_INDEX + BAM_STATS_SAMTOOLS) | `markduplicates` + `index_markdup` + `stats_markdup`/`flagstat_markdup`/`idxstats_markdup` | picard 3.2.0, samtools 1.17 | identical (`--ASSUME_SORTED true --REMOVE_DUPLICATES false --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH"` using a per-rule scratch dir under `${TMPDIR:-/tmp}`, `XMX = memory*1024*8/10` heap) |
 | BAM_FILTER_BAMTOOLS → BAMTOOLS_FILTER | `bamtools_filter` | samtools 1.17, bamtools 2.5.2 | identical (`-F 0x004 -F 0x0008 -f 0x001`, conditional `-F 0x0400`/`-q 1` on `keep_dups`/`keep_multi_map`, `-L blacklist`, `assets/bamtools_filter_pe.json`) |
 | BAM_FILTER_BAMTOOLS → SAMTOOLS_SORT (name sort) | `sort_name` | samtools 1.17 | identical (`samtools cat \| samtools sort -n`, sort prefix `"$SCRATCH/sort"` in a per-rule scratch dir) |
-| BAM_REMOVE_ORPHANS | `bam_remove_orphans` | python 3.8 | identical (`bampe_rm_orphan.py ... --only_fr_pairs`); sorted input, script output and its per-run log stay inside the rule's scratch dir, and only the declared BAM is moved to `results/` after non-empty validation |
+| BAM_REMOVE_ORPHANS | `bam_remove_orphans` | python 3.8, pysam 0.19.0, samtools 1.17 | identical (`bampe_rm_orphan.py ... --only_fr_pairs`); sorted input, script output and its per-run log stay inside the rule's scratch dir, and only the declared BAM is moved to `results/` after non-empty validation |
 | BAM_FILTER_BAMTOOLS → BAM_SORT_STATS_SAMTOOLS | `sort_filter` + `index_filter` + `stats_filter`/`flagstat_filter`/`idxstats_filter` | samtools 1.17 | identical commands, sort prefix `"$SCRATCH/sort"` in a per-rule scratch dir |
 | PRESEQ_LCEXTRAP | `preseq` | preseq 3.2.0 | identical (`lc_extrap -verbose -bam -seed 1 -pe`, command log to stderr) |
 | PICARD_COLLECTMULTIPLEMETRICS | `picard_collectmultiplemetrics` | picard 3.2.0 | identical flags (`-Xmx` heap, `--VALIDATION_STRINGENCY LENIENT`, reference); `--TMP_DIR "$SCRATCH"` and `--OUTPUT "$SCRATCH/..."` keep all intermediates in per-rule scratch; validates all 10 expected files then moves explicit names (no cwd `mv *.CollectMultipleMetrics.*`) |
 | PHANTOM_PEAK_QUALTOOLS | `phantompeakqualtools` | r-base 3.5.1, phantompeakqualtools 1.2.2 | identical R invocation (`Rscript --max-ppsize=500000 -e "library(caTools); source(..)" -c= -savp= -savd= -out= -p=threads`); `RUN_SPP=$(command -v run_spp.R)` (explicit missing-tool check), `export TMPDIR="$SCRATCH"`, outputs written/validated in scratch then moved |
 | MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS | `multiqc_custom_phantompeakqualtools` | r-base 3.5.1 | identical (cross.correlation RData table, `$9`/`$10` NSC/RSC awk, header concat); intermediate TSVs/header copy live in per-rule scratch and are validated before moving |
 | BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.30.0 | identical (`-bg -scale 1e6/mapped -pc`, sort, scale-factor file) with `set -euo pipefail`; empty/missing `SCALE_FACTOR` and empty bedGraph/scale-factor outputs are rejected; sort scratch is per-rule |
-| UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 445 | identical |
-| DEEPTOOLS_COMPUTEMATRIX (scale-regions) | `deeptools_computematrix` | deeptools 3.5.5 | identical (regionBodyLength 1000, ±3000, `--missingDataAsZero --skipZeros --smartLabels`) |
-| DEEPTOOLS_PLOTPROFILE / DEEPTOOLS_PLOTHEATMAP | `deeptools_plotprofile` / `deeptools_plotheatmap` | deeptools 3.5.5 | identical |
-| DEEPTOOLS_PLOTFINGERPRINT | `deeptools_plotfingerprint` | deeptools 3.5.5 | identical (`--skipZeros --numberOfSamples 500000 --labels ip control`, paired bamfiles); control-only samples skipped like upstream |
+| UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 445 | identical; strict shell, scratch-isolated and non-empty validated |
+| DEEPTOOLS_COMPUTEMATRIX (scale-regions) | `deeptools_computematrix` | deeptools 3.5.5, numpy 1.26.4 | identical (regionBodyLength 1000, ±3000, `--missingDataAsZero --skipZeros --smartLabels`); strict shell, per-rule scratch, non-empty validated |
+| DEEPTOOLS_PLOTPROFILE / DEEPTOOLS_PLOTHEATMAP | `deeptools_plotprofile` / `deeptools_plotheatmap` | deeptools 3.5.5, numpy 1.26.4 | identical; strict shells, per-rule scratch, non-empty validated |
+| DEEPTOOLS_PLOTFINGERPRINT | `deeptools_plotfingerprint` | deeptools 3.5.5, numpy 1.26.4 | identical (`--skipZeros --numberOfSamples 500000 --labels ip control`, paired bamfiles); control-only samples skipped like upstream; strict shell, per-rule scratch, all three outputs validated |
 | KHMER_UNIQUEKMERS | `khmer` | khmer 3.0.0a3 | identical (`unique-kmers.py -k read_length -R report`, `grep ^number`); gated on `macs_gsize` being empty, same as upstream |
 | MACS2_CALLPEAK (nf-core) | `macs3_callpeak` | macs3 3.0.1 | identical flags (`--keep-dup all --broad --broad-cutoff 0.1`, conditional `--bdg --SPMR` on `save_macs_pileup`, gsize from khmer or config); treatment/control pairs map the upstream `ch_ip`/`ch_ip_control_bam` join — control-only samples are pruned from the DAG via `when = "wildcard.control != ''"`; gated on `narrow_peak=false`; pileup `.bdg` files moved to the macs3 dir when `save_macs_pileup=true` |
 | FRIP_SCORE | `frip_score` | bedtools 2.30.0, samtools 1.17 | identical (intersectBed `-c -f 0.20`, flagstat `mapped (` non-primary fraction); gated on `narrow_peak=false` |
 | MULTIQC_CUSTOM_PEAKS | `multiqc_custom_peaks` | bash, awk | identical (`wc -l` peak count, FRiP header concat); peak-count for control-only samples skipped like upstream; gated on `narrow_peak=false` |
 | HOMER_ANNOTATEPEAKS | `homer_annotatepeaks` | homer 4.11 | identical (`-gid -gtf -cpu`); gated on `narrow_peak=false` |
-| PLOT_MACS3_QC | `plot_macs3_qc` | r-base 3.5.1, macs3 3.0.1 | identical (`-i` comma paths, `-s` paths minus `_peaks.broadPeak`, `-o qc -p macs3_peak`); gated on `narrow_peak=false` |
-| PLOT_HOMER_ANNOTATEPEAKS | `plot_homer_annotatepeaks` | r-base 3.5.1, homer 4.11 | identical (comma paths, summary + MQC header concat); gated on `narrow_peak=false` |
-| BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2 → MACS3_CONSENSUS (local) | `macs3_consensus` | bedtools 2.30.0, macs3 3.0.1 | identical (mergeBed collapse, `macs3_merged_expand.py --min_replicates`, awk BED/SAF conversion, `plot_peak_intersect.r`, antibody.txt); gated on `narrow_peak=false` |
+| PLOT_MACS3_QC | `plot_macs3_qc` | r-base 4.0.3, r-optparse 1.6.6, r-ggplot2 3.3.3, r-reshape2 1.4.4, r-scales 1.1.1 | identical (`-i` comma paths, `-s` paths minus `_peaks.broadPeak`, `-o "$SCRATCH" -p macs3_peak`, validated then moved); gated on `narrow_peak=false`; pins mirror upstream PLOT_MACS3_QC |
+| PLOT_HOMER_ANNOTATEPEAKS | `plot_homer_annotatepeaks` | r-base 4.0.3, r-optparse 1.6.6, r-ggplot2 3.3.3, r-reshape2 1.4.4, r-scales 1.1.1 | identical (comma paths, summary + MQC header concat); strict shell, per-rule scratch, non-empty validated; gated on `narrow_peak=false`; pins mirror upstream PLOT_HOMER_ANNOTATEPEAKS |
+| BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2 → MACS3_CONSENSUS (local) | `macs3_consensus` | bedtools 2.30.0, macs3 3.0.1, r-base 4.0.3, r-optparse 1.7.1, r-upsetr 1.4.0 | identical (mergeBed collapse, `macs3_merged_expand.py --min_replicates`, awk BED/SAF conversion, `plot_peak_intersect.r`, antibody.txt); per-rule scratch sort temp, stale-output clearing and all seven outputs validated; gated on `narrow_peak=false` |
 | BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2 → HOMER_ANNOTATEPEAKS (consensus) | `homer_annotate_consensus` | homer 4.11 | identical; gated on `narrow_peak=false` |
 | ANNOTATE_BOOLEAN_PEAKS (local) | `annotate_boolean_peaks` | ubuntu 20.04 | identical (`cut -f2-`, sorted paste); gated on `narrow_peak=false` |
-| SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); gated on `narrow_peak=false` |
-| DESEQ2_QC (local) | `deseq2_qc` | mulled DESeq2 1.38.0 | identical (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7 --vst TRUE`, header sed `_1` suffixes, mv to deseq2/); gated on `narrow_peak=false` |
-| IGV (local) | `igv` | python 3.8.3 | identical (bigWig/Peak/bed find, consensus guard, antibody.txt, `igv_files_to_session.py ... --path_prefix '../../'`, genome.fa publish); all IGV lists/session files live in per-rule scratch (the script's `igv_files.txt` sidecar is written beside the session XML, not cwd); gated on `narrow_peak=false` |
-| MULTIQC (local) | `multiqc` | multiqc 1.23 | upstream mechanism replicated with per-rule scratch: `multiqc_config.yml` copied into scratch and passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false` |
+| SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); strict shell, validates non-empty BAM list and counts/summary in scratch before moving; gated on `narrow_peak=false` |
+| DESEQ2_QC (local) | `deseq2_qc` | R 4.2, DESeq2 1.38.0, optparse 1.7.3, ggplot2 3.4.2, pheatmap 1.0.12, RColorBrewer 1.1_3 | identical (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7 --vst TRUE`, header sed `_1` suffixes, mv to deseq2/); strict shell, scratch-isolated and all outputs validated; gated on `narrow_peak=false` |
+| IGV (local) | `igv` | python 3.8.3 | identical session XML via `igv_files_to_session.py ... --path_prefix '../../'`, genome.fa publish, consensus guard; the input lists are now **pinned to the current run**: bigWigs iterate `config.pair_ids`, peaks iterate `config.ip_ids`, consensus/antibody.txt use `config.antibody` (or the `metadata_file` antibody set in multi-antibody mode), so stale files from removed samples cannot enter sessions; strict shell, scratch-isolated, missing current inputs fail closed while `skip_consensus_peaks` leaves consensus optional; gated on `narrow_peak=false` |
+| MULTIQC (local) | `multiqc` | multiqc 1.23, plotly 5.24.1, kaleido 0.2.1 | upstream mechanism replicated with per-rule scratch: `multiqc_config.yml` copied into scratch and passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); `optional = "any"` plus the unconditional `multiqc_workflow_summary` input keeps MultiQC runnable when skip flags disable optional QC producers (absent `expand_inputs` entries are tolerated, matching upstream's `.ifEmpty([])` channels); config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false` |
 | MACS2_CALLPEAK / FRIP_SCORE / MULTIQC_CUSTOM_PEAKS / HOMER_ANNOTATEPEAKS / PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS / MACS3_CONSENSUS / HOMER_ANNOTATEPEAKS (consensus) / ANNOTATE_BOOLEAN_PEAKS / SUBREAD_FEATURECOUNTS / DESEQ2_QC / IGV / MULTIQC — narrow_peak mode | `*_narrow` rules (13) | same tools | identical commands with the upstream narrow_peak layout: MACS3 without `--broad/--broad-cutoff` (plus `*_summits.bed`), `narrowPeak` suffixes everywhere, `narrow_peak/` dirs (macs3, consensus, igv, multiqc), consensus merge of columns 2-10 (`collapse` x9) and `--is_narrow_peak`; all gated on `narrow_peak=true` |
 | GTF2BED | `gtf2bed` | perl 5.26.2 | gated (`make_gene_bed`); runs the upstream `bin/gtf2bed` script verbatim; output fixed at `results/genome/gene.bed` (upstream names it after the GTF basename) |
 | GENOME_BLACKLIST_REGIONS | `blacklist_regions` | bedtools 2.30.0 | gated (`make_blacklist_regions`); identical `sortBed \| complementBed` pipeline producing `chrom.sizes.include_regions.bed` |
@@ -208,23 +212,39 @@ ported are listed with reasons.
   upstream names outputs after the FASTA/GTF basename. The consuming rules
   locate indexes by `find`, so the prefix is transparent; point the config
   keys at the generated paths when the rules are enabled.
-- **Multi-library merge**: upstream groups libraries by `meta.id` minus
-  `_T\d+` and merges variable-size library sets before markduplicates. The
-  port exposes that dimension through `config.library_ids` (default `Lb` =
-  single-library names): the aligner/sort/index/QC chain fans out per
-  `library`, and `mergesamfiles` gathers every library's sorted BAM into the
-  per-pair mLb BAM via an `expand_inputs` `{lib}` wildcard (one aggregation
-  instance per `pair_id`). STAR logs stay library-keyed; after the merge,
-  downstream rules key on `pair_id` as upstream does.
-- **Per-rule scratch and fail-closed outputs**: rules that need temporary
-  files use `SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX")`
-  with `trap 'rm -rf "$SCRATCH"' EXIT` and never create fixed scratch names
-  in the shared run directory; intermediates are validated in scratch and
-  moved into `results/` only on success (where a rule writes its declared
-  outputs directly, it still runs under `set -euo pipefail`). `library_ids`
-  fans the alignment/sort/index/QC chain per library; STAR logs are
+- **Multi-library reads and merge**: upstream groups libraries by `meta.id`
+  minus `_T\d+` and merges variable-size library sets before markduplicates.
+  The port exposes that dimension through `config.library_ids` (default `Lb`
+  = single-library names). Read QC, trimming, alignment, sort/index/QC and
+  their read groups fan out per `library`; each library consumes its own
+  FASTQs (`{raw_dir}/{pair_id}.{library}_R{1,2}.fastq.gz`). The legacy
+  `{raw_dir}/{pair_id}_R{1,2}.fastq.gz` names remain accepted only when
+  `library_ids` has one entry, and the shell fails closed if a multi-library
+  run lacks the per-library pair. `mergesamfiles` gathers every library's
+  sorted BAM into the per-pair mLb BAM via an `expand_inputs` `{lib}` wildcard
+  (one aggregation instance per `pair_id`), validating inputs non-empty.
+  STAR/bowtie2 logs stay library-keyed; after the merge, downstream rules
+  key on `pair_id` as upstream does.
+- **Per-rule scratch, strict shells and fail-closed outputs**: every rule
+  runs under `set -euo pipefail`; rules that need temporary files use
+  `SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/<rule>.<sample>.XXXXXX")` with an
+  `EXIT` trap and never create fixed scratch names in the shared run
+  directory; outputs are cleared before execution and validated non-empty in
+  scratch before being moved into `results/`. `library_ids` fans the
+  read-QC/alignment/sort/index/QC chain per library; STAR logs are
   library-keyed and `mergesamfiles` stays one aggregation instance per
   `pair_id`.
+- **Skip flags keep the DAG consistent**: every `skip_*` toggle gates only
+  its own producers (matching upstream), while aligners accept raw reads when
+  `skip_trimming=true`, and the IGV/MultiQC report rules are
+  `optional = "any"` with conditional inputs moved to `expand_inputs`, so
+  they remain schedulable and run with the surviving QC outputs when
+  `skip_fastqc`, `skip_qc`, `skip_picard_metrics`, `skip_preseq`,
+  `skip_spp`, `skip_plot_profile`, `skip_plot_fingerprint`,
+  `skip_peak_annotation`, `skip_peak_qc`, `skip_consensus_peaks` or
+  `skip_deseq2_qc` are set. `skip_consensus_peaks` no longer requires
+  `skip_igv`/`skip_multiqc`: IGV omits the consensus lists, MultiQC reports
+  the remaining QC sections (upstream passes `.ifEmpty([])` channels).
 - **MultiQC config**: `path_filters` and `report_section_order` were adapted
   to the port's `results/` layout and the `antibody.txt` convention; the
   `multiqc_multi` variant scans the per-antibody `consensus/{antibody}/`
@@ -240,7 +260,7 @@ ported are listed with reasons.
   STAR logs are published library-keyed as
   `results/bwa/library/log/{pair_id}.{library}.Log.*` (upstream feeds them
   to MultiQC only, from the workdir); the bowtie2 log
-  (`{pair_id}.Lb.bowtie2.log`) is published to the same directory for
+  (`{pair_id}.{library}.bowtie2.log`) is published to the same directory for
   MultiQC auto-discovery (upstream does not feed it to MultiQC at all).
 - **STAR index generation**: `star_genomegenerate` computes
   `--genomeSAindexNbases` from the provided `.fai` (upstream re-derives the
@@ -255,9 +275,35 @@ ported are listed with reasons.
   no cutoff argument in this release (it only switches file names, MACS3
   broad args and the consensus merge columns) — the port matches that
   behaviour exactly.
-- **known limitation**: with `skip_consensus_peaks = true` the IGV/MultiQC
-  consensus inputs (`consensus_peaks.bed`, featureCounts summary) are absent;
-  keep the default (`false`) or set `skip_igv`/`skip_multiqc` together.
+- **BWA supplementary alignments**: `samtools view -F 0x0100` removes
+  secondary alignments and keeps supplementary (`0x800`) records, matching
+  the upstream nf-core/chipseq 2.1.0 BWA_MEM module; this is intentional
+  upstream fidelity, covered by the stub execution tests rather than changed
+  silently.
+
+## Multi-library runs
+
+Each sample can carry multiple sequencing libraries (the upstream
+`_T<digits>` library rows). The port models them with `config.library_ids`
+(default `Lb`) and per-library FASTQ inputs:
+
+```text
+raw/S1_REP1.Lb_R1.fastq.gz    raw/S1_REP1.Lb_R2.fastq.gz
+raw/S1_REP1.Lb2_R1.fastq.gz   raw/S1_REP1.Lb2_R2.fastq.gz
+```
+
+```bash
+oxo-flow run main.oxoflow --arg library_ids=Lb,Lb2
+```
+
+FastQC, TrimGalore, the aligner and the sort/index/QC chain run once per
+`{pair_id}.{library}` from that library's own FASTQ, read groups carry
+`ID`/`LB` = `{pair_id}.{library}` (distinct per library), and
+`mergesamfiles` merges the library BAMs once per `pair_id`. The legacy
+single-library names `raw/{pair_id}_R{1,2}.fastq.gz` remain accepted only
+when `library_ids` has one entry; a multi-library run that lacks the
+per-library pair fails closed instead of silently aligning one FASTQ pair
+twice.
 
 ## Multi-antibody runs
 
@@ -296,10 +342,13 @@ When the metadata table has fewer than two distinct antibodies with
 replicates, the multi rules fall back to the same per-sample behaviour
 as the single-antibody path.
 
-Multi-antibody mode requires oxo-flow >= 0.17 (the `input_groups`
-grouping, the `metadata_file` binding and pair-level `when`). Older
-engines ignore the new fields and run the default single-antibody path
-— byte-identical, and what CI validates against the released tarball.
+Multi-antibody mode uses the oxo-flow `input_groups` grouping, the
+`metadata_file` binding and pair-level `when` (introduced in oxo-flow
+0.17; this port is validated and CI-pinned on oxo-flow 0.36.1, the
+declared minimum in `metadata.json`). The multi-antibody IGV rule reads
+the `[workflow] metadata_file` mirror in `[config] metadata_file` to
+enumerate the current antibody set; keep the two paths in sync so stale
+`consensus/{antibody}/` directories cannot enter sessions.
 
 ## Test
 
@@ -307,8 +356,12 @@ engines ignore the new fields and run the default single-antibody path
 bash test/run.sh
 ```
 
-Runs `validate`, `lint` and `dry-run` (plus a debug-expansion check) against
-`main.oxoflow` and exits non-zero on any failure. CI runs it on every push.
+Runs `validate`, `lint`, the dry-run plan matrix (all skip flags,
+multi-library, multi-antibody, narrow, aligners) and the deterministic stub
+shell tests (per-library read provenance/numeric counts, strict/fail-closed
+validation, stale-output cleanup, failure injection and mutation checks)
+against `main.oxoflow`, exiting non-zero on any failure. CI runs it on every
+push with oxo-flow v0.36.1 pinned and checksum-verified.
 
 ## License
 

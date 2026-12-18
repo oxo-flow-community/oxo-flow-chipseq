@@ -1,13 +1,13 @@
-# PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS — scripts use optparse, ggplot2,
-# reshape2, scales. README table pins r-base 3.5.1; the libraries float to
-# builds compatible with it.
+# PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS — upstream conda spec pins
+# r-base=4.0.3, r-reshape2=1.4.4, r-optparse=1.6.6, r-ggplot2=3.3.3,
+# r-scales=1.1.1; the scripts also use optparse/reshape2/ggplot2/scales.
 name: r-peak-qc
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - r-base=3.5.1
-  - r-optparse
-  - r-ggplot2
-  - r-reshape2
-  - r-scales
+  - r-base=4.0.3
+  - r-optparse=1.6.6
+  - r-ggplot2=3.3.3
+  - r-reshape2=1.4.4
+  - r-scales=1.1.1

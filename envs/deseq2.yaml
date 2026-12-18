@@ -1,5 +1,7 @@
 # DESEQ2_QC — README table pins DESeq2 1.38.0 (Bioconductor 3.16, R 4.2
 # era); scripts/deseq2_qc.r also uses optparse/ggplot2/pheatmap/RColorBrewer.
+# All packages are version-pinned so solver drift cannot change the env hash
+# semantics or the R stack silently.
 name: deseq2
 channels:
   - conda-forge
@@ -7,7 +9,7 @@ channels:
 dependencies:
   - r-base=4.2
   - bioconductor-deseq2=1.38.0
-  - r-optparse
-  - r-ggplot2
-  - r-pheatmap
-  - r-rcolorbrewer
+  - r-optparse=1.7.3
+  - r-ggplot2=3.4.2
+  - r-pheatmap=1.0.12
+  - r-rcolorbrewer=1.1_3

@@ -1,45 +1,70 @@
 # Read QC and trimming — ports nf-core/chipseq FASTQ_FASTQC_UMITOOLS_TRIMGALORE
 # subworkflow (FASTQC + TRIMGALORE; UMITOOLS_EXTRACT is not part of the default
 # path since with_umi defaults to false).
+#
+# Reads are per LIBRARY ({pair_id}.{library}), matching the upstream library
+# rows (meta.id with the _T<digits> suffix): every library's FASTQ is QC'd and
+# trimmed independently, and the aligners consume only that library's trimmed
+# reads. Per-library inputs are {config.raw_dir}/{pair_id}.{library}_R{1,2}.fastq.gz;
+# the historical single-library path {config.raw_dir}/{pair_id}_R{1,2}.fastq.gz
+# remains accepted ONLY when config.library_ids has a single entry (the default
+# "Lb"), so multi-library runs can never silently align one FASTQ pair twice.
+# Inputs are alternative candidates (optional = "any") because the legacy pair
+# is intentionally absent in multi-library mode.
 
 [workflow]
 name = "chipseq-read-qc"
 version = "2.1.0"
-description = "FastQC on raw reads and TrimGalore trimming with FastQC"
+description = "FastQC on raw reads and TrimGalore trimming with FastQC (per library)"
 
 [[rules]]
 name = "fastqc"
-description = "FastQC quality report on raw reads (nf-core/fastqc)"
-input = ["{config.raw_dir}/{pair_id}_R1.fastq.gz", "{config.raw_dir}/{pair_id}_R2.fastq.gz"]
+description = "FastQC quality report on raw reads (nf-core/fastqc; per library)"
+input = [
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
+]
+optional = "any"
 output = [
-    "results/fastqc/{pair_id}_1_fastqc.html",
-    "results/fastqc/{pair_id}_2_fastqc.html",
-    "results/fastqc/zips/{pair_id}_1_fastqc.zip",
-    "results/fastqc/zips/{pair_id}_2_fastqc.zip",
+    "results/fastqc/{pair_id}.{library}_1_fastqc.html",
+    "results/fastqc/{pair_id}.{library}_2_fastqc.html",
+    "results/fastqc/zips/{pair_id}.{library}_1_fastqc.zip",
+    "results/fastqc/zips/{pair_id}.{library}_2_fastqc.zip",
 ]
 shell = """
 set -euo pipefail
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc.{pair_id}.XXXXXX")
+ROOT=$PWD
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/fastqc.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
-SRC1="{input[0]}"
-case "$SRC1" in /*) ;; *) SRC1="$PWD/$SRC1" ;; esac
-SRC2="{input[1]}"
-case "$SRC2" in /*) ;; *) SRC2="$PWD/$SRC2" ;; esac
-ln -s "$SRC1" "$SCRATCH/{pair_id}_1.fastq.gz"
-ln -s "$SRC2" "$SCRATCH/{pair_id}_2.fastq.gz"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]}
+abs() { case "$1" in /*) printf '%s\\n' "$1" ;; *) printf '%s\\n' "$ROOT/$1" ;; esac; }
+LIB1=$(abs "{input[0]}"); LIB2=$(abs "{input[1]}"); RAW1=$(abs "{input[2]}"); RAW2=$(abs "{input[3]}")
+LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then
+    SRC1="$LIB1"; SRC2="$LIB2"
+elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then
+    SRC1="$RAW1"; SRC2="$RAW2"
+else
+    echo "[chipseq] fastqc: no complete read pair for {pair_id}/{library} (expected $LIB1 and $LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2
+    exit 1
+fi
+ln -s "$SRC1" "$SCRATCH/{pair_id}.{library}_1.fastq.gz"
+ln -s "$SRC2" "$SCRATCH/{pair_id}.{library}_2.fastq.gz"
 MEM=$(echo {memory} | sed 's/[^0-9]//g')
 MB=$(( MEM * 1024 ))
 [ $MB -gt 10000 ] && MB=10000
 [ $MB -lt 100 ] && MB=100
-fastqc --quiet --threads {threads} --memory $MB -o "$SCRATCH" "$SCRATCH/{pair_id}_1.fastq.gz" "$SCRATCH/{pair_id}_2.fastq.gz"
-for f in {pair_id}_1_fastqc.html {pair_id}_2_fastqc.html {pair_id}_1_fastqc.zip {pair_id}_2_fastqc.zip; do
+fastqc --quiet --threads {threads} --memory $MB -o "$SCRATCH" "$SCRATCH/{pair_id}.{library}_1.fastq.gz" "$SCRATCH/{pair_id}.{library}_2.fastq.gz"
+for f in {pair_id}.{library}_1_fastqc.html {pair_id}.{library}_2_fastqc.html {pair_id}.{library}_1_fastqc.zip {pair_id}.{library}_2_fastqc.zip; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] fastqc did not produce $f" >&2; exit 1; }
 done
 mkdir -p results/fastqc/zips
-mv "$SCRATCH/{pair_id}_1_fastqc.html" "$SCRATCH/{pair_id}_2_fastqc.html" results/fastqc/
-mv "$SCRATCH/{pair_id}_1_fastqc.zip" "$SCRATCH/{pair_id}_2_fastqc.zip" results/fastqc/zips/
+mv "$SCRATCH/{pair_id}.{library}_1_fastqc.html" "$SCRATCH/{pair_id}.{library}_2_fastqc.html" results/fastqc/
+mv "$SCRATCH/{pair_id}.{library}_1_fastqc.zip" "$SCRATCH/{pair_id}.{library}_2_fastqc.zip" results/fastqc/zips/
 """
 when = "!config.skip_fastqc && !config.skip_qc"
 
@@ -52,31 +77,45 @@ conda = "envs/fastqc.yaml"
 
 [[rules]]
 name = "trimgalore"
-description = "TrimGalore adapter trimming with FastQC (nf-core/trimgalore)"
-input = ["{config.raw_dir}/{pair_id}_R1.fastq.gz", "{config.raw_dir}/{pair_id}_R2.fastq.gz"]
+description = "TrimGalore adapter trimming with FastQC (nf-core/trimgalore; per library)"
+input = [
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
+]
+optional = "any"
 output = [
-    "results/trimgalore/{pair_id}_1_val_1.fq.gz",
-    "results/trimgalore/{pair_id}_2_val_2.fq.gz",
-    "results/trimgalore/logs/{pair_id}_1.fastq.gz_trimming_report.txt",
-    "results/trimgalore/logs/{pair_id}_2.fastq.gz_trimming_report.txt",
-    "results/trimgalore/fastqc/{pair_id}_1_val_1_fastqc.html",
-    "results/trimgalore/fastqc/{pair_id}_2_val_2_fastqc.html",
-    "results/trimgalore/fastqc/zips/{pair_id}_1_val_1_fastqc.zip",
-    "results/trimgalore/fastqc/zips/{pair_id}_2_val_2_fastqc.zip",
+    "results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_2_val_2.fq.gz",
+    "results/trimgalore/logs/{pair_id}.{library}_1.fastq.gz_trimming_report.txt",
+    "results/trimgalore/logs/{pair_id}.{library}_2.fastq.gz_trimming_report.txt",
+    "results/trimgalore/fastqc/{pair_id}.{library}_1_val_1_fastqc.html",
+    "results/trimgalore/fastqc/{pair_id}.{library}_2_val_2_fastqc.html",
+    "results/trimgalore/fastqc/zips/{pair_id}.{library}_1_val_1_fastqc.zip",
+    "results/trimgalore/fastqc/zips/{pair_id}.{library}_2_val_2_fastqc.zip",
 ]
 shell = """
 set -euo pipefail
 ROOT=$PWD
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore.{pair_id}.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]}
-SRC1="{input[0]}"
-case "$SRC1" in /*) ;; *) SRC1="$ROOT/$SRC1" ;; esac
-SRC2="{input[1]}"
-case "$SRC2" in /*) ;; *) SRC2="$ROOT/$SRC2" ;; esac
-ln -s "$SRC1" "$SCRATCH/{pair_id}_1.fastq.gz"
-ln -s "$SRC2" "$SCRATCH/{pair_id}_2.fastq.gz"
+abs() { case "$1" in /*) printf '%s\\n' "$1" ;; *) printf '%s\\n' "$ROOT/$1" ;; esac; }
+LIB1=$(abs "{input[0]}"); LIB2=$(abs "{input[1]}"); RAW1=$(abs "{input[2]}"); RAW2=$(abs "{input[3]}")
+LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then
+    SRC1="$LIB1"; SRC2="$LIB2"
+elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then
+    SRC1="$RAW1"; SRC2="$RAW2"
+else
+    echo "[chipseq] trimgalore: no complete read pair for {pair_id}/{library} (expected $LIB1 and $LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2
+    exit 1
+fi
+ln -s "$SRC1" "$SCRATCH/{pair_id}.{library}_1.fastq.gz"
+ln -s "$SRC2" "$SCRATCH/{pair_id}.{library}_2.fastq.gz"
 cores=$(( {threads} - 4 ))
 if [ "$cores" -lt 1 ]; then cores=1; elif [ "$cores" -gt 8 ]; then cores=8; fi
 TRIM_ARGS="--fastqc"
@@ -85,15 +124,15 @@ TRIM_ARGS="--fastqc"
 [ {config.clip_r2} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --clip_r2 {config.clip_r2}"
 [ {config.three_prime_clip_r1} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --three_prime_clip_r1 {config.three_prime_clip_r1}"
 [ {config.three_prime_clip_r2} -gt 0 ] 2>/dev/null && TRIM_ARGS="$TRIM_ARGS --three_prime_clip_r2 {config.three_prime_clip_r2}"
-( cd "$SCRATCH" && trim_galore $TRIM_ARGS --cores $cores --paired --gzip {pair_id}_1.fastq.gz {pair_id}_2.fastq.gz )
-for f in {pair_id}_1_val_1.fq.gz {pair_id}_2_val_2.fq.gz {pair_id}_1.fastq.gz_trimming_report.txt {pair_id}_2.fastq.gz_trimming_report.txt {pair_id}_1_val_1_fastqc.html {pair_id}_2_val_2_fastqc.html {pair_id}_1_val_1_fastqc.zip {pair_id}_2_val_2_fastqc.zip; do
+( cd "$SCRATCH" && trim_galore $TRIM_ARGS --cores $cores --paired --gzip {pair_id}.{library}_1.fastq.gz {pair_id}.{library}_2.fastq.gz )
+for f in {pair_id}.{library}_1_val_1.fq.gz {pair_id}.{library}_2_val_2.fq.gz {pair_id}.{library}_1.fastq.gz_trimming_report.txt {pair_id}.{library}_2.fastq.gz_trimming_report.txt {pair_id}.{library}_1_val_1_fastqc.html {pair_id}.{library}_2_val_2_fastqc.html {pair_id}.{library}_1_val_1_fastqc.zip {pair_id}.{library}_2_val_2_fastqc.zip; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] trimgalore did not produce $f" >&2; exit 1; }
 done
 mkdir -p "$ROOT/results/trimgalore/fastqc/zips" "$ROOT/results/trimgalore/logs"
-mv "$SCRATCH/{pair_id}_1_val_1.fq.gz" "$SCRATCH/{pair_id}_2_val_2.fq.gz" "$ROOT/results/trimgalore/"
-mv "$SCRATCH/{pair_id}_1.fastq.gz_trimming_report.txt" "$SCRATCH/{pair_id}_2.fastq.gz_trimming_report.txt" "$ROOT/results/trimgalore/logs/"
-mv "$SCRATCH/{pair_id}_1_val_1_fastqc.html" "$SCRATCH/{pair_id}_2_val_2_fastqc.html" "$ROOT/results/trimgalore/fastqc/"
-mv "$SCRATCH/{pair_id}_1_val_1_fastqc.zip" "$SCRATCH/{pair_id}_2_val_2_fastqc.zip" "$ROOT/results/trimgalore/fastqc/zips/"
+mv "$SCRATCH/{pair_id}.{library}_1_val_1.fq.gz" "$SCRATCH/{pair_id}.{library}_2_val_2.fq.gz" "$ROOT/results/trimgalore/"
+mv "$SCRATCH/{pair_id}.{library}_1.fastq.gz_trimming_report.txt" "$SCRATCH/{pair_id}.{library}_2.fastq.gz_trimming_report.txt" "$ROOT/results/trimgalore/logs/"
+mv "$SCRATCH/{pair_id}.{library}_1_val_1_fastqc.html" "$SCRATCH/{pair_id}.{library}_2_val_2_fastqc.html" "$ROOT/results/trimgalore/fastqc/"
+mv "$SCRATCH/{pair_id}.{library}_1_val_1_fastqc.zip" "$SCRATCH/{pair_id}.{library}_2_val_2_fastqc.zip" "$ROOT/results/trimgalore/fastqc/zips/"
 """
 when = "!config.skip_trimming"
 

@@ -51,7 +51,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig"]
 shell = """
-bedGraphToBigWig {input[0]} {config.chrom_sizes} {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/ucsc_bedgraphtobigwig.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/bwa/merged_library/bigwig
+rm -f {output[0]}
+bedGraphToBigWig {input[0]} {config.chrom_sizes} "$SCRATCH/out.bigWig"
+[ -s "$SCRATCH/out.bigWig" ] || { echo "[chipseq] ucsc_bedgraphtobigwig produced an empty bigWig" >&2; exit 1; }
+mv "$SCRATCH/out.bigWig" {output[0]}
 """
 
 [rules.resources]
@@ -73,8 +80,17 @@ output = [
     "results/bwa/merged_library/deepTools/computeMatrix/{pair_id}.mLb.clN.computeMatrix.vals.mat.tab",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_computematrix.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/deepTools/computeMatrix
-computeMatrix scale-regions --regionBodyLength 1000 --beforeRegionStartLength 3000 --afterRegionStartLength 3000 --missingDataAsZero --skipZeros --smartLabels --regionsFileName {config.gene_bed} --scoreFileName {input[0]} --outFileName {output[0]} --outFileNameMatrix {output[1]} --numberOfProcessors {threads}
+rm -f {output[0]} {output[1]}
+computeMatrix scale-regions --regionBodyLength 1000 --beforeRegionStartLength 3000 --afterRegionStartLength 3000 --missingDataAsZero --skipZeros --smartLabels --regionsFileName {config.gene_bed} --scoreFileName {input[0]} --outFileName "$SCRATCH/matrix.mat.gz" --outFileNameMatrix "$SCRATCH/matrix.vals.tab" --numberOfProcessors {threads}
+[ -s "$SCRATCH/matrix.mat.gz" ] || { echo "[chipseq] deeptools_computematrix produced an empty matrix" >&2; exit 1; }
+[ -s "$SCRATCH/matrix.vals.tab" ] || { echo "[chipseq] deeptools_computematrix produced an empty matrix values table" >&2; exit 1; }
+mv "$SCRATCH/matrix.mat.gz" {output[0]}
+mv "$SCRATCH/matrix.vals.tab" {output[1]}
 """
 when = "!config.skip_plot_profile"
 
@@ -94,8 +110,17 @@ output = [
     "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotProfile.tab",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_plotprofile.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/deepTools/plotProfile
-plotProfile --matrixFile {input[0]} --outFileName {output[0]} --outFileNameData {output[1]}
+rm -f {output[0]} {output[1]}
+plotProfile --matrixFile {input[0]} --outFileName "$SCRATCH/profile.pdf" --outFileNameData "$SCRATCH/profile.tab"
+[ -s "$SCRATCH/profile.pdf" ] || { echo "[chipseq] deeptools_plotprofile produced an empty PDF" >&2; exit 1; }
+[ -s "$SCRATCH/profile.tab" ] || { echo "[chipseq] deeptools_plotprofile produced an empty profile table" >&2; exit 1; }
+mv "$SCRATCH/profile.pdf" {output[0]}
+mv "$SCRATCH/profile.tab" {output[1]}
 """
 when = "!config.skip_plot_profile"
 
@@ -115,8 +140,17 @@ output = [
     "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotHeatmap.matrix.tab",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_plotheatmap.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/deepTools/plotProfile
-plotHeatmap --matrixFile {input[0]} --outFileName {output[0]} --outFileNameMatrix {output[1]}
+rm -f {output[0]} {output[1]}
+plotHeatmap --matrixFile {input[0]} --outFileName "$SCRATCH/heatmap.pdf" --outFileNameMatrix "$SCRATCH/heatmap.tab"
+[ -s "$SCRATCH/heatmap.pdf" ] || { echo "[chipseq] deeptools_plotheatmap produced an empty PDF" >&2; exit 1; }
+[ -s "$SCRATCH/heatmap.tab" ] || { echo "[chipseq] deeptools_plotheatmap produced an empty heatmap table" >&2; exit 1; }
+mv "$SCRATCH/heatmap.pdf" {output[0]}
+mv "$SCRATCH/heatmap.tab" {output[1]}
 """
 when = "!config.skip_plot_profile"
 
@@ -141,8 +175,19 @@ output = [
 ]
 optional = true
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_plotfingerprint.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/deepTools/plotFingerprint
-plotFingerprint --skipZeros --numberOfSamples {config.fingerprint_bins} --labels {pair_id} {control} --bamfiles {input[0]} {input[1]} --plotFile {output[0]} --outRawCounts {output[1]} --outQualityMetrics {output[2]} --numberOfProcessors {threads}
+rm -f {output[0]} {output[1]} {output[2]}
+plotFingerprint --skipZeros --numberOfSamples {config.fingerprint_bins} --labels {pair_id} {control} --bamfiles {input[0]} {input[1]} --plotFile "$SCRATCH/fingerprint.pdf" --outRawCounts "$SCRATCH/fingerprint.raw.txt" --outQualityMetrics "$SCRATCH/fingerprint.qcmetrics.txt" --numberOfProcessors {threads}
+for f in fingerprint.pdf fingerprint.raw.txt fingerprint.qcmetrics.txt; do
+    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] deeptools_plotfingerprint did not produce $f" >&2; exit 1; }
+done
+mv "$SCRATCH/fingerprint.pdf" {output[0]}
+mv "$SCRATCH/fingerprint.raw.txt" {output[1]}
+mv "$SCRATCH/fingerprint.qcmetrics.txt" {output[2]}
 """
 when = "!config.skip_plot_fingerprint && wildcard.control != ''"
 depends_on = ["filter::flagstat_filter"]
@@ -163,9 +208,17 @@ output = [
     "results/khmer/report.txt",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/khmer.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/khmer
-unique-kmers.py -k {config.read_length} -R results/khmer/report.txt {config.fasta}
-grep ^number results/khmer/report.txt | sed 's/^.*:.[[:blank:]]//g' > results/khmer/kmers.txt
+rm -f {output[0]} {output[1]}
+unique-kmers.py -k {config.read_length} -R "$SCRATCH/report.txt" {config.fasta}
+grep ^number "$SCRATCH/report.txt" | sed 's/^.*:.[[:blank:]]//g' > "$SCRATCH/kmers.txt"
+[ -s "$SCRATCH/kmers.txt" ] || { echo "[chipseq] khmer produced an empty genome-size estimate" >&2; exit 1; }
+[ -s "$SCRATCH/report.txt" ] || { echo "[chipseq] khmer produced an empty report" >&2; exit 1; }
+mv "$SCRATCH/kmers.txt" {output[0]}
+mv "$SCRATCH/report.txt" {output[1]}
 """
 when = "!config.macs_gsize"
 

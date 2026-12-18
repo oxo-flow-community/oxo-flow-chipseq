@@ -19,11 +19,16 @@ description = "BWA-MEM/Bowtie2/Chromap/STAR alignment, library merge, MarkDuplic
 name = "bwa_mem"
 description = "BWA-MEM read alignment (nf-core/bwa/mem)"
 input = [
-    "results/trimgalore/{pair_id}_1_val_1.fq.gz",
-    "results/trimgalore/{pair_id}_2_val_2.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_2_val_2.fq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
     "{config.bwa_index}",
     "{config.fasta}",
 ]
+optional = "any"
 output = ["results/bwa/library/{pair_id}.{library}.bam"]
 when = "config.aligner == 'bwa'"
 depends_on = ["reference::bwa_index_build"]
@@ -32,22 +37,39 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bwa_mem.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+TRIM1="{input[0]}"; TRIM2="{input[1]}"; LIB1="{input[2]}"; LIB2="{input[3]}"; RAW1="{input[4]}"; RAW2="{input[5]}"
+if [ "{config.skip_trimming}" = "true" ]; then
+    LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+    NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+    if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then FQ1="$LIB1"; FQ2="$LIB2"
+    elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then FQ1="$RAW1"; FQ2="$RAW2"
+    else echo "[chipseq] bwa_mem: no complete raw read pair for {pair_id}/{library} (expected $LIB1/$LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2; exit 1; fi
+else
+    FQ1="$TRIM1"; FQ2="$TRIM2"
+    [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] bwa_mem: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
+fi
 # Resolve the index prefix INSIDE the configured index directory: a
 # tree-wide `find -name "*.amb"` breaks when the fixture index and a
 # freshly built one coexist (two prefixes land in $INDEX -> bwa prints
 # usage). Live-caught on tx-ubuntu 2026-08-27 (make_bwa_index=true).
 INDEX=`find -L "{config.bwa_index}" -maxdepth 1 -name "*.amb" 2>/dev/null | head -1 | sed 's/\\.amb$//'`
 [ -n "$INDEX" ] || { echo "[chipseq] no bwa index (.amb) found under {config.bwa_index}" >&2; exit 1; }
-RG="@RG\\tID:{pair_id}\\tSM:{pair_id}\\tPL:ILLUMINA\\tLB:{pair_id}\\tPU:1"
+RG="@RG\\tID:{pair_id}.{library}\\tSM:{pair_id}\\tPL:ILLUMINA\\tLB:{pair_id}.{library}\\tPU:1"
 [ -n "{config.seq_center}" ] && RG="$RG\\tCN:{config.seq_center}"
 BWA_ARGS="-M"
 [ {config.bwa_min_score} -gt 0 ] 2>/dev/null && BWA_ARGS="$BWA_ARGS -T {config.bwa_min_score}"
 mkdir -p results/bwa/library
-# -F 0x0100 (secondary/supplementary filter) moves into `samtools view`:
-# the pinned biocontainers image ships a samtools old enough that
-# `sort -F` and `--threads` do not exist (live: 'sort: invalid option
-# -- F'); view -F + sort -@ work on every supported version.
-bwa mem $BWA_ARGS -R "$RG" -t {effective_threads} $INDEX {input[0]} {input[1]} | samtools view -F 0x0100 -b | samtools sort -O BAM -@ {effective_threads} -T "$SCRATCH/sort" -o {output[0]} -
+# -F 0x0100 removes secondary (0x100) alignments; supplementary (0x800)
+# records are kept, matching the upstream nf-core/chipseq BWA_MEM module
+# (a deliberate upstream-fidelity behavior, covered by the stub tests).
+# The filter moves into `samtools view`: the pinned biocontainers image
+# ships a samtools old enough that `sort -F` and `--threads` do not exist
+# (live: 'sort: invalid option -- F'); view -F + sort -@ work on every
+# supported version.
+bwa mem $BWA_ARGS -R "$RG" -t {effective_threads} $INDEX "$FQ1" "$FQ2" | samtools view -F 0x0100 -b | samtools sort -O BAM -@ {effective_threads} -T "$SCRATCH/sort" -o "$SCRATCH/{pair_id}.{library}.bam" -
+[ -s "$SCRATCH/{pair_id}.{library}.bam" ] || { echo "[chipseq] bwa_mem produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.{library}.bam" {output[0]}
 """
 
 [rules.resources]
@@ -61,10 +83,15 @@ conda = "envs/bwa-mem.yaml"
 name = "star_align"
 description = "STAR splice-aware read alignment (local nf-core/chipseq STAR_ALIGN module)"
 input = [
-    "results/trimgalore/{pair_id}_1_val_1.fq.gz",
-    "results/trimgalore/{pair_id}_2_val_2.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_2_val_2.fq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
     "{config.star_index}",
 ]
+optional = "any"
 output = [
     "results/bwa/library/{pair_id}.{library}.bam",
     "results/bwa/library/log/{pair_id}.{library}.Log.final.out",
@@ -77,15 +104,26 @@ set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/star_align.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}
+TRIM1="{input[0]}"; TRIM2="{input[1]}"; LIB1="{input[2]}"; LIB2="{input[3]}"; RAW1="{input[4]}"; RAW2="{input[5]}"
+if [ "{config.skip_trimming}" = "true" ]; then
+    LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+    NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+    if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then FQ1="$LIB1"; FQ2="$LIB2"
+    elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then FQ1="$RAW1"; FQ2="$RAW2"
+    else echo "[chipseq] star_align: no complete raw read pair for {pair_id}/{library} (expected $LIB1/$LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2; exit 1; fi
+else
+    FQ1="$TRIM1"; FQ2="$TRIM2"
+    [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] star_align: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
+fi
 # Faithful port of the 2.1.0 STAR_ALIGN module: no ext.args, so STAR runs
 # with its defaults (no --alignIntronMax / --alignEndsType, unlike the BWA
 # branch); --outSAMtype BAM Unsorted is appended by the module. The RG line
 # carries only ID/SM (+ CN when seq_center is set), exactly as upstream.
-RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}'"
-[ -n "{config.seq_center}" ] && RG="--outSAMattrRGline ID:{pair_id} 'SM:{pair_id}' 'CN:{config.seq_center}'"
+RG="--outSAMattrRGline ID:{pair_id}.{library} 'SM:{pair_id}'"
+[ -n "{config.seq_center}" ] && RG="--outSAMattrRGline ID:{pair_id}.{library} 'SM:{pair_id}' 'CN:{config.seq_center}'"
 mkdir -p results/bwa/library/log
-rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]}
-STAR --genomeDir {config.star_index} --readFilesIn {input[0]} {input[1]} --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted $RG
+STAR --genomeDir {config.star_index} --readFilesIn "$FQ1" "$FQ2" --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted $RG
 # STAR_ALIGN emits Aligned.out.bam under its workdir; renaming to the
 # .Lb.bam name keeps the whole downstream chain (sort/merge/markdup/peaks)
 # shared with the BWA branch. The logs are published for MultiQC, which
@@ -114,17 +152,38 @@ conda = "envs/star.yaml"
 name = "bowtie2_align"
 description = "Bowtie2 read alignment (nf-core/bowtie2/align)"
 input = [
-    "results/trimgalore/{pair_id}_1_val_1.fq.gz",
-    "results/trimgalore/{pair_id}_2_val_2.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_2_val_2.fq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
     "{config.bowtie2_index}",
     "{config.fasta}",
 ]
+optional = "any"
 output = [
     "results/bwa/library/{pair_id}.{library}.bam",
-    "results/bwa/library/log/{pair_id}.Lb.bowtie2.log",
+    "results/bwa/library/log/{pair_id}.{library}.bowtie2.log",
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bowtie2_align.{pair_id}.{library}.XXXXXX")
+cleanup() { rc=$?; if [ "$rc" -ne 0 ] && [ -s "$SCRATCH/bowtie2.log" ]; then cat "$SCRATCH/bowtie2.log" >&2; fi; rm -rf "$SCRATCH"; }
+trap cleanup EXIT
+export TMPDIR="$SCRATCH"
+rm -f {output[0]} {output[1]}
+TRIM1="{input[0]}"; TRIM2="{input[1]}"; LIB1="{input[2]}"; LIB2="{input[3]}"; RAW1="{input[4]}"; RAW2="{input[5]}"
+if [ "{config.skip_trimming}" = "true" ]; then
+    LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+    NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+    if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then FQ1="$LIB1"; FQ2="$LIB2"
+    elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then FQ1="$RAW1"; FQ2="$RAW2"
+    else echo "[chipseq] bowtie2_align: no complete raw read pair for {pair_id}/{library} (expected $LIB1/$LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2; exit 1; fi
+else
+    FQ1="$TRIM1"; FQ2="$TRIM2"
+    [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] bowtie2_align: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
+fi
 # Faithful port of the 2.1.0 BOWTIE2_ALIGN module with the chipseq
 # ext.args/prefix: sort_bam=false and save_unaligned=false (upstream
 # defaults), so samtools view emits the BAM directly and no --un-conc-gz
@@ -140,13 +199,17 @@ INDEX=`find -L "{config.bowtie2_index}" -maxdepth 1 -name "*.rev.1.bt2" 2>/dev/n
 # (conf/modules.config BOWTIE2_ALIGN ext.args): SM drops a trailing
 # _T<digits> library suffix; CN only when seq_center is set.
 SM_ID=`echo {pair_id} | sed 's/_T[0-9][0-9]*$//'`
-BOWTIE2_ARGS="--rg-id {pair_id} --rg SM:$SM_ID --rg PL:ILLUMINA --rg LB:{pair_id} --rg PU:1"
+BOWTIE2_ARGS="--rg-id {pair_id}.{library} --rg SM:$SM_ID --rg PL:ILLUMINA --rg LB:{pair_id}.{library} --rg PU:1"
 [ -n "{config.seq_center}" ] && BOWTIE2_ARGS="$BOWTIE2_ARGS --rg CN:{config.seq_center}"
 mkdir -p results/bwa/library/log
 # stderr is teed into the bowtie2 log (MultiQC's *.bowtie2.log) like
 # upstream; the port keeps logs under results/bwa/library/log/ so the
 # MultiQC run-root scan finds them (upstream drops the log entirely).
-bowtie2 -x $INDEX -1 {input[0]} -2 {input[1]} --threads {effective_threads} $BOWTIE2_ARGS 2> >(tee {output[1]} >&2) | samtools view --threads {effective_threads} -o {output[0]} -
+bowtie2 -x $INDEX -1 "$FQ1" -2 "$FQ2" --threads {effective_threads} $BOWTIE2_ARGS 2> "$SCRATCH/bowtie2.log" | samtools view --threads {effective_threads} -o "$SCRATCH/{pair_id}.{library}.bam" -
+[ -s "$SCRATCH/bowtie2.log" ] || { echo "[chipseq] bowtie2_align produced an empty log" >&2; exit 1; }
+[ -s "$SCRATCH/{pair_id}.{library}.bam" ] || { echo "[chipseq] bowtie2_align produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/bowtie2.log" {output[1]}
+mv "$SCRATCH/{pair_id}.{library}.bam" {output[0]}
 """
 when = "config.aligner == 'bowtie2'"
 depends_on = ["reference::bowtie2_index_build"]
@@ -162,17 +225,34 @@ conda = "envs/bowtie2-samtools.yaml"
 name = "chromap_align"
 description = "Chromap read alignment (nf-core/chromap/chromap)"
 input = [
-    "results/trimgalore/{pair_id}_1_val_1.fq.gz",
-    "results/trimgalore/{pair_id}_2_val_2.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_1_val_1.fq.gz",
+    "results/trimgalore/{pair_id}.{library}_2_val_2.fq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}.{library}_R2.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R1.fastq.gz",
+    "{config.raw_dir}/{pair_id}_R2.fastq.gz",
     "{config.chromap_index}",
     "{config.fasta}",
 ]
+optional = "any"
 output = ["results/bwa/library/{pair_id}.{library}.bam"]
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/chromap_align.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
+rm -f {output[0]}
+TRIM1="{input[0]}"; TRIM2="{input[1]}"; LIB1="{input[2]}"; LIB2="{input[3]}"; RAW1="{input[4]}"; RAW2="{input[5]}"
+if [ "{config.skip_trimming}" = "true" ]; then
+    LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+    NLIBS=$(printf '%s' "$LIBS" | tr ',' ' ' | awk '{n=0; for(i=1;i<=NF;i++) if($i!="") n++; print n}')
+    if [ -s "$LIB1" ] && [ -s "$LIB2" ]; then FQ1="$LIB1"; FQ2="$LIB2"
+    elif [ -s "$RAW1" ] && [ -s "$RAW2" ] && [ "$NLIBS" -eq 1 ]; then FQ1="$RAW1"; FQ2="$RAW2"
+    else echo "[chipseq] chromap_align: no complete raw read pair for {pair_id}/{library} (expected $LIB1/$LIB2; legacy $RAW1/$RAW2 is only accepted when library_ids has one entry)" >&2; exit 1; fi
+else
+    FQ1="$TRIM1"; FQ2="$TRIM2"
+    [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] chromap_align: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
+fi
 # Faithful port of the 2.1.0 CHROMAP_CHROMAP module with the chipseq
 # ext.args ('-l 2000 --low-mem --SAM') and ext.prefix ('{meta.id}.Lb'):
 # chromap emits SAM, then samtools addreplacerg tags the read-group line
@@ -181,13 +261,14 @@ export TMPDIR="$SCRATCH"
 # barcodes/whitelist/chr-order inputs are empty upstream ([]), so no
 # -b/--barcode-whitelist/--chr-order flags appear.
 mkdir -p results/bwa/library
-rm -f {output[0]}
 SM_ID=`echo {pair_id} | sed 's/_T[0-9][0-9]*$//'`
-RG="@RG\\tID:{pair_id}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}\\tPU:1"
-[ -n "{config.seq_center}" ] && RG="@RG\\tID:{pair_id}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}\\tPU:1\\tCN:{config.seq_center}"
-chromap -l 2000 --low-mem --SAM -t {effective_threads} -x {config.chromap_index} -r {config.fasta} -1 {input[0]} -2 {input[1]} -o "$SCRATCH/{pair_id}.Lb.sam"
-samtools addreplacerg -r "$RG" -o "$SCRATCH/{pair_id}.Lb.rg.sam" "$SCRATCH/{pair_id}.Lb.sam"
-samtools view -@ {effective_threads} -bh -o {output[0]} "$SCRATCH/{pair_id}.Lb.rg.sam"
+RG="@RG\\tID:{pair_id}.{library}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}.{library}\\tPU:1"
+[ -n "{config.seq_center}" ] && RG="@RG\\tID:{pair_id}.{library}\\tSM:$SM_ID\\tPL:ILLUMINA\\tLB:{pair_id}.{library}\\tPU:1\\tCN:{config.seq_center}"
+chromap -l 2000 --low-mem --SAM -t {effective_threads} -x {config.chromap_index} -r {config.fasta} -1 "$FQ1" -2 "$FQ2" -o "$SCRATCH/{pair_id}.{library}.sam"
+samtools addreplacerg -r "$RG" -o "$SCRATCH/{pair_id}.{library}.rg.sam" "$SCRATCH/{pair_id}.{library}.sam"
+samtools view -@ {effective_threads} -bh -o "$SCRATCH/{pair_id}.{library}.bam" "$SCRATCH/{pair_id}.{library}.rg.sam"
+[ -s "$SCRATCH/{pair_id}.{library}.bam" ] || { echo "[chipseq] chromap_align produced an empty BAM" >&2; exit 1; }
+mv "$SCRATCH/{pair_id}.{library}.bam" {output[0]}
 """
 when = "config.aligner == 'chromap'"
 depends_on = ["reference::chromap_index_build"]
@@ -226,7 +307,13 @@ description = "Index aligned BAM (nf-core/samtools/index)"
 input = ["results/bwa/library/{pair_id}.{library}.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/library/{pair_id}.{library}.sorted.bam.bai"]
 shell = """
-samtools index -@ $(({threads} - 1)) {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]}
+samtools index -@ $(({threads} - 1)) {input[0]} "$SCRATCH/out.bai"
+[ -s "$SCRATCH/out.bai" ] || { echo "[chipseq] index_align produced an empty index" >&2; exit 1; }
+mv "$SCRATCH/out.bai" {output[0]}
 """
 
 [rules.resources]
@@ -246,8 +333,14 @@ input = [
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.stats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/library/samtools_stats
-samtools stats --threads {threads} --reference {config.fasta} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools stats --threads {threads} --reference {config.fasta} {input[0]} > "$SCRATCH/out.stats"
+[ -s "$SCRATCH/out.stats" ] || { echo "[chipseq] stats_align produced an empty stats report" >&2; exit 1; }
+mv "$SCRATCH/out.stats" {output[0]}
 """
 
 [rules.resources]
@@ -261,13 +354,19 @@ conda = "envs/samtools-1.17.yaml"
 name = "flagstat_align"
 description = "samtools flagstat on aligned BAM (nf-core/samtools/flagstat)"
 input = [
-    "results/bwa/library/{pair_id}.Lb.sorted.bam",
-    "results/bwa/library/{pair_id}.Lb.sorted.bam.bai",
+    "results/bwa/library/{pair_id}.{library}.sorted.bam",
+    "results/bwa/library/{pair_id}.{library}.sorted.bam.bai",
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.flagstat"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/library/samtools_stats
-samtools flagstat --threads {threads} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools flagstat --threads {threads} {input[0]} > "$SCRATCH/out.flagstat"
+[ -s "$SCRATCH/out.flagstat" ] || { echo "[chipseq] flagstat_align produced an empty flagstat" >&2; exit 1; }
+mv "$SCRATCH/out.flagstat" {output[0]}
 """
 
 [rules.resources]
@@ -281,13 +380,19 @@ conda = "envs/samtools-1.17.yaml"
 name = "idxstats_align"
 description = "samtools idxstats on aligned BAM (nf-core/samtools/idxstats)"
 input = [
-    "results/bwa/library/{pair_id}.Lb.sorted.bam",
-    "results/bwa/library/{pair_id}.Lb.sorted.bam.bai",
+    "results/bwa/library/{pair_id}.{library}.sorted.bam",
+    "results/bwa/library/{pair_id}.{library}.sorted.bam.bai",
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.idxstats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_align.{pair_id}.{library}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/library/samtools_stats
-samtools idxstats --threads $(({threads} - 1)) {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools idxstats --threads $(({threads} - 1)) {input[0]} > "$SCRATCH/out.idxstats"
+[ -s "$SCRATCH/out.idxstats" ] || { echo "[chipseq] idxstats_align produced an empty idxstats" >&2; exit 1; }
+mv "$SCRATCH/out.idxstats" {output[0]}
 """
 
 [rules.resources]
@@ -318,6 +423,12 @@ trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
 mkdir -p results/bwa/merged_library
 rm -f {output[0]}
+NIN=0
+for f in {input}; do
+    [ -s "$f" ] || { echo "[chipseq] mergesamfiles missing or empty library BAM: $f" >&2; exit 1; }
+    NIN=$((NIN + 1))
+done
+[ "$NIN" -ge 1 ] || { echo "[chipseq] mergesamfiles received no library BAMs" >&2; exit 1; }
 picard -Xmx${XMX}M MergeSamFiles --SORT_ORDER coordinate --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" $(for f in {input}; do echo "--INPUT $f "; done) --OUTPUT "$SCRATCH/{pair_id}.mLb.sorted.bam"
 [ -s "$SCRATCH/{pair_id}.mLb.sorted.bam" ] || { echo "[chipseq] mergesamfiles produced an empty BAM" >&2; exit 1; }
 mv "$SCRATCH/{pair_id}.mLb.sorted.bam" {output[0]}
@@ -372,7 +483,13 @@ description = "Index markdup BAM (nf-core/samtools/index)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai"]
 shell = """
-samtools index -@ $(({threads} - 1)) {input[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_markdup.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+rm -f {output[0]}
+samtools index -@ $(({threads} - 1)) {input[0]} "$SCRATCH/out.bai"
+[ -s "$SCRATCH/out.bai" ] || { echo "[chipseq] index_markdup produced an empty index" >&2; exit 1; }
+mv "$SCRATCH/out.bai" {output[0]}
 """
 
 [rules.resources]
@@ -392,8 +509,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.stats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_markdup.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools stats --threads {threads} --reference {config.fasta} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools stats --threads {threads} --reference {config.fasta} {input[0]} > "$SCRATCH/out.stats"
+[ -s "$SCRATCH/out.stats" ] || { echo "[chipseq] stats_markdup produced an empty stats report" >&2; exit 1; }
+mv "$SCRATCH/out.stats" {output[0]}
 """
 
 [rules.resources]
@@ -412,8 +535,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.flagstat"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_markdup.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools flagstat --threads {threads} {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools flagstat --threads {threads} {input[0]} > "$SCRATCH/out.flagstat"
+[ -s "$SCRATCH/out.flagstat" ] || { echo "[chipseq] flagstat_markdup produced an empty flagstat" >&2; exit 1; }
+mv "$SCRATCH/out.flagstat" {output[0]}
 """
 
 [rules.resources]
@@ -432,8 +561,14 @@ input = [
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.idxstats"]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_markdup.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/samtools_stats
-samtools idxstats --threads $(({threads} - 1)) {input[0]} > {output[0]}
+rm -f {output[0]}
+samtools idxstats --threads $(({threads} - 1)) {input[0]} > "$SCRATCH/out.idxstats"
+[ -s "$SCRATCH/out.idxstats" ] || { echo "[chipseq] idxstats_markdup produced an empty idxstats" >&2; exit 1; }
+mv "$SCRATCH/out.idxstats" {output[0]}
 """
 
 [rules.resources]
