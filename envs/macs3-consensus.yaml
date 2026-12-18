@@ -1,6 +1,8 @@
 # MACS3_CONSENSUS — bedtools (sort/mergeBed) + macs3 + python
 # (scripts/macs3_merged_expand.py, stdlib) + R (scripts/plot_peak_intersect.r:
-# optparse + UpSetR).
+# optparse + UpSetR). Pins mirror the upstream MACS3_CONSENSUS conda spec
+# (r-optparse=1.7.1, r-upsetr=1.4.0, bedtools=2.30.0) with an explicit
+# r-base pin so solver drift cannot change the R stack.
 name: macs3-consensus
 channels:
   - conda-forge
@@ -9,6 +11,6 @@ dependencies:
   - bedtools=2.30.0
   - macs3=3.0.1
   - python=3.11
-  - r-base
-  - r-optparse
-  - r-upsetr
+  - r-base=4.0.3
+  - r-optparse=1.7.1
+  - r-upsetr=1.4.0

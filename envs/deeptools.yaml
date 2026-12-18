@@ -1,4 +1,4 @@
-# deepTools 3.5.5 (README fidelity table). numpy is pinned <2: deepTools
+# deepTools 3.5.5 (README fidelity table). numpy is pinned 1.26.4 (<2): deepTools
 # 3.5.5 still uses numpy.NAN, which numpy 2.0 removed (live: "module 'numpy'
 # has no attribute 'NAN'" at deeptools_computematrix, 2026-12-13); python is
 # pinned to an era numpy 1.26 builds for.
@@ -9,4 +9,4 @@ channels:
 dependencies:
   - python=3.12
   - deeptools=3.5.5
-  - numpy<2
+  - numpy=1.26.4

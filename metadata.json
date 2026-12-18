@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-09-05",
+  "updated": "2026-12-19",
   "domain": "genomics",
   "tags": [
     "chip-seq",
@@ -140,10 +140,10 @@
     "perl",
     "python"
   ],
-  "description": "ChIP-seq peak calling, QC and differential analysis for paired-end reads: FastQC and Trim Galore read QC, BWA-MEM (default), Bowtie2, Chromap or STAR alignment, library merge and Picard mark-duplicates, BAMTools filtering against a blacklist with orphan-read removal, preseq and phantompeakqualtools library complexity QC, bigWig tracks and deepTools QC plots, MACS3 peak calling with input controls in broad (default) or narrow mode, HOMER peak annotation, FRiP scoring, consensus peaks across replicates (MACS3 merge, featureCounts quantification, DESeq2 QC), an IGV session and a MultiQC report. Optional multi-antibody mode (metadata_file + input_groups group_by meta.antibody) runs the consensus chain once per distinct antibody. Optional gated rules derive the gene-body BED from the GTF (GTF2BED), the blacklist-complement regions file, the chromosome sizes and FASTA index (CUSTOM_GETCHROMSIZES), and BWA / Bowtie2 / Chromap / STAR indexes from the reference FASTA.",
+  "description": "ChIP-seq peak calling, QC and differential analysis for paired-end reads: FastQC and Trim Galore read QC, BWA-MEM (default), Bowtie2, Chromap or STAR alignment, library merge and Picard mark-duplicates, BAMTools filtering against a blacklist with orphan-read removal, preseq and phantompeakqualtools library complexity QC, bigWig tracks and deepTools QC plots, MACS3 peak calling with input controls in broad (default) or narrow mode, HOMER peak annotation, FRiP scoring, consensus peaks across replicates (MACS3 merge, featureCounts quantification, DESeq2 QC), an IGV session and a MultiQC report. Optional multi-antibody mode (metadata_file + input_groups group_by meta.antibody) runs the consensus chain once per distinct antibody. Optional gated rules derive the gene-body BED from the GTF (GTF2BED), the blacklist-complement regions file, the chromosome sizes and FASTA index (CUSTOM_GETCHROMSIZES), and BWA / Bowtie2 / Chromap / STAR indexes from the reference FASTA. Read QC and trimming fan out per library from library-keyed FASTQ inputs, and every skip toggle keeps the aligner/MultiQC/IGV DAG consistent (skipped branches leave report consumers runnable with empty inputs, as upstream).",
   "installation": {
-    "engine": "oxo-flow >= 0.17.0",
-    "toolchain": "containers (Docker/Singularity) — pinned images",
+    "engine": "oxo-flow >= 0.36.1",
+    "toolchain": "conda environments (envs/*.yaml, fully version-pinned)",
     "requirements": [
       "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)",
       "annotation GTF (gtf)",
@@ -151,9 +151,9 @@
       "chromosome sizes file (chrom_sizes, or derive with make_chrom_sizes=true)",
       "blacklist regions BED (blacklist)",
       "aligner index — BWA index directory (bwa_index: *.amb, *.ann, *.bwt, *.pac, *.sa); for aligner='bowtie2' a Bowtie2 index directory (bowtie2_index), for aligner='chromap' a Chromap index file (chromap_index), and for aligner='star' a STAR index directory (star_index). Each can be built from the FASTA with the matching make_bwa_index / make_bowtie2_index / make_chromap_index / make_star_index gated rule",
-      "raw paired-end FASTQ reads named raw/{pair_id}_R{1,2}.fastq.gz with sample metadata in [[pairs]] and ip_ids (multi-antibody runs add a metadata_file TSV with an antibody column; see README)",
+      "raw paired-end FASTQ reads per library: raw_dir/{pair_id}.{library}_R{1,2}.fastq.gz (the legacy raw_dir/{pair_id}_R{1,2}.fastq.gz pair is accepted only when library_ids has one entry), plus [[pairs]]/ip_ids metadata (multi-antibody runs add a metadata_file TSV with an antibody column; see README)",
       "compute: up to 12 CPUs / 72 GB per rule (bwa_mem, bowtie2_align, star_align, trimgalore, star_genomegenerate); most rules request 6 CPUs / 36 GB",
-      "disk: several GB of pinned container images pulled by Docker/Singularity"
+      "disk: several GB of pinned conda environments provisioned from envs/*.yaml (pixi/conda), no containers required"
     ]
   },
   "repo_url": "https://github.com/oxo-flow-community/oxo-flow-chipseq",

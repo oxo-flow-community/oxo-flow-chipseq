@@ -1,13 +1,13 @@
 # README fidelity table pins bam_remove_orphans at python 3.8; pysam arrives
 # as the interpreter-compatible bioconda build (scripts/bampe_rm_orphan.py
-# imports pysam). The rule shell also name-sorts with samtools before the
-# python step, so samtools is part of this env (1.17, matching the
-# repo-wide filter-chain pin).
+# imports pysam). Upstream BAM_REMOVE_ORPHANS conda spec pins pysam=0.19.0;
+# the rule shell also name-sorts with samtools before the python step, so
+# samtools is part of this env (1.17, matching the repo-wide filter-chain pin).
 name: pysam
 channels:
   - conda-forge
   - bioconda
 dependencies:
   - python=3.8
-  - pysam
+  - pysam=0.19.0
   - samtools=1.17

@@ -47,19 +47,29 @@ output = [
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/macs3_consensus_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 CONS=results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}
+OUT="$SCRATCH/cons"
+mkdir -p "$OUT" "$CONS"
+rm -f $CONS/{antibody}.consensus_peaks.txt $CONS/{antibody}.consensus_peaks.boolean.txt $CONS/{antibody}.consensus_peaks.boolean.intersect.txt $CONS/{antibody}.consensus_peaks.bed $CONS/{antibody}.consensus_peaks.saf $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{antibody}.consensus_peaks.antibody.txt
 NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.broadPeak||' | tr '\\n' ',' | sed 's|,$||')
-mkdir -p $CONS
-sort -T "${TMPDIR:-/tmp}" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{antibody}.consensus_peaks.txt
-python3 scripts/macs3_merged_expand.py $CONS/{antibody}.consensus_peaks.txt $NAMES $CONS/{antibody}.consensus_peaks.boolean.txt --min_replicates {config.min_reps_consensus}
-awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' $CONS/{antibody}.consensus_peaks.boolean.txt > $CONS/{antibody}.consensus_peaks.bed
-echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > $CONS/{antibody}.consensus_peaks.saf
-awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' $CONS/{antibody}.consensus_peaks.boolean.txt >> $CONS/{antibody}.consensus_peaks.saf
-Rscript scripts/plot_peak_intersect.r -i $CONS/{antibody}.consensus_peaks.boolean.intersect.txt -o $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf
+[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus_multi received no peak files" >&2; exit 1; }
+sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
+python3 scripts/macs3_merged_expand.py "$OUT/{antibody}.consensus_peaks.txt" $NAMES "$OUT/{antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus}
+awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" > "$OUT/{antibody}.consensus_peaks.bed"
+echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{antibody}.consensus_peaks.saf"
+awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" >> "$OUT/{antibody}.consensus_peaks.saf"
+Rscript scripts/plot_peak_intersect.r -i "$OUT/{antibody}.consensus_peaks.boolean.intersect.txt" -o "$OUT/{antibody}.consensus_peaks.boolean.intersect.plot.pdf"
 # printf so the file carries a REAL tab: TOML's \\t reaches the shell
 # as a backslash-t and echo prints it literally — igv_files_to_session
 # splits replace_paths.txt on tabs (live: 'not enough values to unpack').
-printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > $CONS/{antibody}.consensus_peaks.antibody.txt
+printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > "$OUT/{antibody}.consensus_peaks.antibody.txt"
+for f in {antibody}.consensus_peaks.txt {antibody}.consensus_peaks.boolean.txt {antibody}.consensus_peaks.boolean.intersect.txt {antibody}.consensus_peaks.bed {antibody}.consensus_peaks.saf {antibody}.consensus_peaks.boolean.intersect.plot.pdf {antibody}.consensus_peaks.antibody.txt; do
+    [ -s "$OUT/$f" ] || { echo "[chipseq] macs3_consensus_multi did not produce $f" >&2; exit 1; }
+done
+mv "$OUT"/{antibody}.consensus_peaks.txt "$OUT"/{antibody}.consensus_peaks.boolean.txt "$OUT"/{antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{antibody}.consensus_peaks.bed "$OUT"/{antibody}.consensus_peaks.saf "$OUT"/{antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
 
@@ -88,18 +98,28 @@ output = [
 ]
 shell = """
 set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/macs3_consensus_narrow_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
 CONS=results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}
+OUT="$SCRATCH/cons"
+mkdir -p "$OUT" "$CONS"
+rm -f $CONS/{antibody}.consensus_peaks.txt $CONS/{antibody}.consensus_peaks.boolean.txt $CONS/{antibody}.consensus_peaks.boolean.intersect.txt $CONS/{antibody}.consensus_peaks.bed $CONS/{antibody}.consensus_peaks.saf $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{antibody}.consensus_peaks.antibody.txt
 NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.narrowPeak||' | tr '\\n' ',' | sed 's|,$||')
-mkdir -p $CONS
+[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus_narrow_multi received no peak files" >&2; exit 1; }
 # narrowPeak has 10 columns; upstream merges 2..10 with collapse x9 and
 # tells macs3_merged_expand.py it is a narrowPeak file.
-sort -T "${TMPDIR:-/tmp}" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > $CONS/{antibody}.consensus_peaks.txt
-python3 scripts/macs3_merged_expand.py $CONS/{antibody}.consensus_peaks.txt $NAMES $CONS/{antibody}.consensus_peaks.boolean.txt --min_replicates {config.min_reps_consensus} --is_narrow_peak
-awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' $CONS/{antibody}.consensus_peaks.boolean.txt > $CONS/{antibody}.consensus_peaks.bed
-echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > $CONS/{antibody}.consensus_peaks.saf
-awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' $CONS/{antibody}.consensus_peaks.boolean.txt >> $CONS/{antibody}.consensus_peaks.saf
-Rscript scripts/plot_peak_intersect.r -i $CONS/{antibody}.consensus_peaks.boolean.intersect.txt -o $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf
-printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > $CONS/{antibody}.consensus_peaks.antibody.txt
+sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
+python3 scripts/macs3_merged_expand.py "$OUT/{antibody}.consensus_peaks.txt" $NAMES "$OUT/{antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus} --is_narrow_peak
+awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" > "$OUT/{antibody}.consensus_peaks.bed"
+echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{antibody}.consensus_peaks.saf"
+awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" >> "$OUT/{antibody}.consensus_peaks.saf"
+Rscript scripts/plot_peak_intersect.r -i "$OUT/{antibody}.consensus_peaks.boolean.intersect.txt" -o "$OUT/{antibody}.consensus_peaks.boolean.intersect.plot.pdf"
+printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > "$OUT/{antibody}.consensus_peaks.antibody.txt"
+for f in {antibody}.consensus_peaks.txt {antibody}.consensus_peaks.boolean.txt {antibody}.consensus_peaks.boolean.intersect.txt {antibody}.consensus_peaks.bed {antibody}.consensus_peaks.saf {antibody}.consensus_peaks.boolean.intersect.plot.pdf {antibody}.consensus_peaks.antibody.txt; do
+    [ -s "$OUT/$f" ] || { echo "[chipseq] macs3_consensus_narrow_multi did not produce $f" >&2; exit 1; }
+done
+mv "$OUT"/{antibody}.consensus_peaks.txt "$OUT"/{antibody}.consensus_peaks.boolean.txt "$OUT"/{antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{antibody}.consensus_peaks.bed "$OUT"/{antibody}.consensus_peaks.saf "$OUT"/{antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
 when = "config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
 
@@ -130,7 +150,15 @@ input = [
 ]
 output = ["results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/{antibody}.consensus_peaks.annotatePeaks.txt"]
 shell = """
-annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/homer_annotate_consensus_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+mkdir -p results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}
+rm -f {output[0]}
+annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads} > "$SCRATCH/annotatePeaks.txt"
+[ -s "$SCRATCH/annotatePeaks.txt" ] || { echo "[chipseq] homer_annotate_consensus_multi produced an empty annotation" >&2; exit 1; }
+mv "$SCRATCH/annotatePeaks.txt" {output[0]}
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && !config.skip_peak_annotation && (config.multiple_groups || config.replicates_exist)"
 
@@ -155,7 +183,15 @@ input = [
 ]
 output = ["results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/{antibody}.consensus_peaks.annotatePeaks.txt"]
 shell = """
-annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads} > {output[0]}
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/homer_annotate_consensus_narrow_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+export TMPDIR="$SCRATCH"
+mkdir -p results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}
+rm -f {output[0]}
+annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads} > "$SCRATCH/annotatePeaks.txt"
+[ -s "$SCRATCH/annotatePeaks.txt" ] || { echo "[chipseq] homer_annotate_consensus_narrow_multi produced an empty annotation" >&2; exit 1; }
+mv "$SCRATCH/annotatePeaks.txt" {output[0]}
 """
 when = "config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && !config.skip_peak_annotation && (config.multiple_groups || config.replicates_exist)"
 
@@ -240,11 +276,20 @@ output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/{antibody}.consensus_peaks.featureCounts.txt.summary",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}
+rm -f {output[0]} {output[1]}
 BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_multi received no IP BAMs" >&2; exit 1; }
 # {input} leads with the group's BAMs, so the SAF is referenced by its
 # deterministic {antibody} path, not a positional {input[i]}.
-featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o {output[0]} $BAMS
+featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
+[ -s "$SCRATCH/featureCounts.txt" ] || { echo "[chipseq] subread_featurecounts_multi produced an empty counts table" >&2; exit 1; }
+[ -s "$SCRATCH/featureCounts.txt.summary" ] || { echo "[chipseq] subread_featurecounts_multi produced an empty summary" >&2; exit 1; }
+mv "$SCRATCH/featureCounts.txt" {output[0]}
+mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
 
@@ -269,9 +314,18 @@ output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/{antibody}.consensus_peaks.featureCounts.txt.summary",
 ]
 shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts_narrow_multi.{antibody}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}
+rm -f {output[0]} {output[1]}
 BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
-featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o {output[0]} $BAMS
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_narrow_multi received no IP BAMs" >&2; exit 1; }
+featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
+[ -s "$SCRATCH/featureCounts.txt" ] || { echo "[chipseq] subread_featurecounts_narrow_multi produced an empty counts table" >&2; exit 1; }
+[ -s "$SCRATCH/featureCounts.txt.summary" ] || { echo "[chipseq] subread_featurecounts_narrow_multi produced an empty summary" >&2; exit 1; }
+mv "$SCRATCH/featureCounts.txt" {output[0]}
+mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
 when = "config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
 

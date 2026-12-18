@@ -97,7 +97,6 @@ extra_fn_clean_exts:
   - "_trimmed"
   - "_val"
   - "sorted.bam"
-  - ".Lb"
   - "mkD"
   - "clN"
   - "mLb"
