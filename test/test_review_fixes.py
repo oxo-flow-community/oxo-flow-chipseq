@@ -537,6 +537,12 @@ def report_narrow_multi_branches():
         assert "narrow_peak/S1_REP1_peaks.narrowPeak" in joined
         assert "narrow_peak/consensus/H3K4me3/H3K4me3.consensus_peaks.bed" in joined
         assert "H3K27ac.consensus_peaks.bed" in joined
+        H.assert_igv_resources_exist(ws / "results/igv/narrow_peak/igv_session.xml", 14)
+        nm_xml = _read(ws / "results/igv/narrow_peak/igv_session.xml")
+        for ab in ("H3K4me3", "H3K27ac"):
+            rel = (f"results/bwa/merged_library/macs3/narrow_peak/consensus/{ab}/"
+                   f"{ab}.consensus_peaks.bed")
+            assert f'<Resource path="../../../{rel}"/>' in nm_xml, nm_xml
         # unexpected consensus output in narrow multi is fail-closed too
         _write(ws / "results/bwa/merged_library/macs3/narrow_peak/consensus/H3K9me3/H3K9me3.consensus_peaks.bed", "bed\n")
         proc = H.run_shell(H.run_rule(pnm, "report::igv_narrow_multi")["command"], ws, env)
@@ -637,34 +643,39 @@ def igv_path_replacements_exact_and_mutation():
             "H3K4me3.consensus_peaks.bed")
     with tempfile.TemporaryDirectory(prefix="chip-igv-script-") as tmp:
         ws = Path(tmp)
+        _write(ws / full, "bed\n")
+        _write(ws / "results/genome/genome.fa", ">chr1\nACGT\n")
         lst = ws / "list.txt"
         rep = ws / "replace.txt"
         lst.write_text(f"{full}\t0,0,178\n", encoding="utf-8")
         rep.write_text(f"H3K4me3.consensus_peaks.bed\t{full}\n", encoding="utf-8")
-        out1 = ws / "out1/igv_session.xml"
+        out1 = ws / "results/igv/broad_peak/igv_session.xml"
         subprocess.run(
             [sys.executable, str(script), str(out1), str(lst), str(rep),
-             "genome.fa", "--path_prefix", "../../"],
+             "../../genome/genome.fa", "--path_prefix", "../../../"],
             cwd=ws, check=True, capture_output=True, text=True,
         )
         xml = _read(out1)
-        assert xml.count(f'<Resource path="../../{full}"/>') == 1, xml
+        assert xml.count(f'<Resource path="../../../{full}"/>') == 1, xml
         assert "H3K4me3/results/" not in xml, xml
-        listed = _read(ws / "out1/igv_files.txt").splitlines()
-        assert listed == [f"../../{full}"], listed
+        listed = _read(out1.parent / "igv_files.txt").splitlines()
+        assert listed == [f"../../../{full}"], listed
+        H.assert_igv_resources_exist(out1, 1)
         # Upstream flat-basename mapping must still be honoured.
+        _write(ws / "H3K4me3/H3K4me3.consensus_peaks.bed", "bed\n")
         lst2 = ws / "list2.txt"
         rep2 = ws / "replace2.txt"
         lst2.write_text("H3K4me3.consensus_peaks.bed\t0,0,178\n", encoding="utf-8")
         rep2.write_text("H3K4me3.consensus_peaks.bed\tH3K4me3/H3K4me3.consensus_peaks.bed\n",
                         encoding="utf-8")
-        out2 = ws / "out2/igv_session.xml"
+        out2 = ws / "results/igv/broad_peak/igv_session_flat.xml"
         subprocess.run(
             [sys.executable, str(script), str(out2), str(lst2), str(rep2),
-             "genome.fa", "--path_prefix", "../../"],
+             "../../genome/genome.fa", "--path_prefix", "../../../"],
             cwd=ws, check=True, capture_output=True, text=True,
         )
-        assert '<Resource path="../../H3K4me3/H3K4me3.consensus_peaks.bed"/>' in _read(out2)
+        assert '<Resource path="../../../H3K4me3/H3K4me3.consensus_peaks.bed"/>' in _read(out2)
+        H.assert_igv_resources_exist(out2, 1)
         # Mutation: the old unconditional substring replace doubles the path.
         src = script.read_text(encoding="utf-8")
         marker = "            ifile = replace_path(ifile, replaceFileDict)"
@@ -679,10 +690,10 @@ def igv_path_replacements_exact_and_mutation():
         assert mutated_src != src
         mut = ws / "mut_igv.py"
         mut.write_text(mutated_src, encoding="utf-8")
-        out3 = ws / "out3/igv_session.xml"
+        out3 = ws / "results/igv/broad_peak/igv_session_mut.xml"
         subprocess.run(
             [sys.executable, str(mut), str(out3), str(lst), str(rep),
-             "genome.fa", "--path_prefix", "../../"],
+             "../../genome/genome.fa", "--path_prefix", "../../../"],
             cwd=ws, check=True, capture_output=True, text=True,
         )
         assert "consensus/H3K4me3/results/" in _read(out3)

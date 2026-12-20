@@ -55,7 +55,7 @@ cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.t
 cp {config.fasta} "$SCRATCH/genome.fa"
 [ -s "$SCRATCH/genome.fa" ] || { echo "[chipseq] igv: empty genome copy" >&2; exit 1; }
 mv "$SCRATCH/genome.fa" {output[2]}
-python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../'
+python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../../'
 [ -s "$SCRATCH/igv_session.xml" ] || { echo "[chipseq] igv did not produce igv_session.xml" >&2; exit 1; }
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/broad_peak/
@@ -125,7 +125,7 @@ cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.t
 cp {config.fasta} "$SCRATCH/genome.fa"
 [ -s "$SCRATCH/genome.fa" ] || { echo "[chipseq] igv: empty genome copy" >&2; exit 1; }
 mv "$SCRATCH/genome.fa" {output[2]}
-python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../'
+python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../../'
 [ -s "$SCRATCH/igv_session.xml" ] || { echo "[chipseq] igv did not produce igv_session.xml" >&2; exit 1; }
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/narrow_peak/
