@@ -87,12 +87,44 @@ def star_rg_argv_exact_seq_center_and_mutation():
             assert "--outSAMattrRGline" in star_argv, star_argv
             pos = star_argv.index("--outSAMattrRGline")
             assert star_argv[pos + 1:] == expected, star_argv
+            # Upstream conf/modules.config STAR ext.args for chipseq: end-to-end
+            # DNA alignment, gzip input, deterministic seed and SAM tags.
+            required = {
+                "--runMode": ["alignReads"],
+                "--alignIntronMax": ["1"],
+                "--alignEndsType": ["EndToEnd"],
+                "--outSAMtype": ["BAM", "Unsorted"],
+                "--readFilesCommand": ["zcat"],
+                "--runRNGseed": ["0"],
+                "--outSAMattributes": ["NH", "HI", "AS", "NM", "MD"],
+            }
+            for flag, values in required.items():
+                assert flag in star_argv, (flag, star_argv)
+                idx = star_argv.index(flag) + 1
+                assert star_argv[idx:idx + len(values)] == values, (flag, star_argv)
             for tok in star_argv:
                 assert "'" not in tok and '"' not in tok, star_argv
             header = "RGHEADER|@RG\\t" + "\\t".join(expected)
             bam_lines = _read(ws / "results/bwa/library/S1_REP1.Lb.bam").splitlines()
             assert header in bam_lines, bam_lines[:3]
             assert "'" not in "\n".join(bam_lines[:3])
+            # Mutation: the pre-fix command omitted the upstream ext.args. It
+            # still runs against the stub, but fails every required-flag check.
+            pref_lines = []
+            for ln in cmd.splitlines():
+                if ln.startswith("STAR "):
+                    for part in ("--runMode alignReads ", "--alignIntronMax 1 ",
+                                 "--alignEndsType EndToEnd ", "--readFilesCommand zcat ",
+                                 "--runRNGseed 0 ", "--outSAMattributes NH HI AS NM MD "):
+                        assert part in ln, (part, ln)
+                        ln = ln.replace(part, "", 1)
+                pref_lines.append(ln)
+            pref = "\n".join(pref_lines)
+            assert pref != cmd
+            pre_log = Path(tmp) / "pre-fix.log"
+            H.run_shell(pref, ws, _me(env, {"STUB_ARGS_LOG": str(pre_log)}), expect_rc=0)
+            pre_argv = [r["argv"] for r in _args_records(pre_log) if r["tool"] == "STAR"][-1]
+            assert "--alignIntronMax" not in pre_argv and "--readFilesCommand" not in pre_argv, pre_argv
             if seq_center is not None:
                 # Mutation: the pre-fix unquoted $RG variable passed literal single quotes
                 # to STAR; the stub preserves them (no normalization), so this test fails.
@@ -296,6 +328,31 @@ READ\tblacklisted\tflag=1\tmapq=60\tchr=chr1\tstart=500\tend=600
         cmd3 = H.run_rule(p3, "filter::bamtools_filter_S1_REP1")["command"]
         H.run_shell(cmd3, ws, env, expect_rc=0)
         assert set(_read_names(_read(ws / out))) == {"keep", "blacklisted"}
+        # include-regions mode: the BED names regions to KEEP (e.g. the output
+        # of make_blacklist_regions); reads outside the BED are removed.
+        inc = Path(tmp) / "include_regions.bed"
+        inc.write_text("chr1\t50\t250\n", encoding="utf-8")
+        p4, _ = H.plan_dry_run(["--arg", f"blacklist={inc}",
+                                "--arg", "blacklist_mode=include"])
+        cmd4 = H.run_rule(p4, "filter::bamtools_filter_S1_REP1")["command"]
+        H.run_shell(cmd4, ws, env, expect_rc=0)
+        assert _read_names(_read(ws / out)) == ["keep"], _read_names(_read(ws / out))
+        # Mutation: using the exclude (-U) branch for an include-regions BED
+        # inverts the filter and retains the blacklisted read instead.
+        wrong_branch = cmd4.replace('if [ "include" = "include" ]',
+                                    'if [ "include" = "exclude" ]', 1)
+        assert wrong_branch != cmd4
+        (ws / out).unlink()
+        H.run_shell(wrong_branch, ws, env, expect_rc=0)
+        assert _read_names(_read(ws / out)) == ["blacklisted"]
+        # Invalid mode fails closed and clears any stale output.
+        _write(ws / out, "STALE\n")
+        pbad, _ = H.plan_dry_run(["--arg", f"blacklist={bed}",
+                                  "--arg", "blacklist_mode=bogus"])
+        cmdbad = H.run_rule(pbad, "filter::bamtools_filter_S1_REP1")["command"]
+        proc = H.run_shell(cmdbad, ws, env)
+        assert proc.returncode != 0 and "invalid blacklist_mode" in proc.stderr, proc.stderr
+        assert not (ws / out).exists()
         # stale output cleared before the first samtools call on failure
         _write(ws / out, "STALE\n")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_SAMTOOLS_FAIL": "1"}))
@@ -535,6 +592,141 @@ def consensus_rules_scratch_success_stale_and_mutation():
     run_plan_case(["--profile", "multi_antibody"], "consensus::macs3_consensus_multi_H3K4me3", broad_line)
     run_plan_case(["--profile", "multi_antibody", "--arg", "narrow_peak=true"],
                   "consensus::macs3_consensus_narrow_multi_H3K4me3", narrow_line)
+
+
+@test
+def macs3_format_follows_aligner_and_mutation():
+    def _opt(argv, flag):
+        assert flag in argv, argv
+        return argv[argv.index(flag) + 1]
+
+    cases = [
+        ([], "peaks::macs3_callpeak_S1_REP1", "BAMPE", "broad"),
+        (["--arg", "aligner=chromap"], "peaks::macs3_callpeak_S1_REP1", "BAM", "chromap"),
+        (["--arg", "narrow_peak=true"], "peaks::macs3_callpeak_narrow_S1_REP1", "BAMPE", "narrow"),
+        (["--arg", "aligner=chromap", "--arg", "narrow_peak=true"],
+         "peaks::macs3_callpeak_narrow_S1_REP1", "BAM", "chromap-narrow"),
+    ]
+    for extra, rule_name, expected, label in cases:
+        with tempfile.TemporaryDirectory(prefix=f"chip-macs3-{label}-") as tmp:
+            plan, _ = H.plan_dry_run(extra)
+            cmd = H.run_rule(plan, rule_name)["command"]
+            ws, bin_dir, env = _setup(tmp)
+            _write(ws / "results/khmer/kmers.txt", "20000\n")
+            _write(ws / "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam", "READ\ta\tflag=0\n")
+            _write(ws / "results/bwa/merged_library/C1_REP1.mLb.clN.sorted.bam", "READ\tc\tflag=0\n")
+            log = Path(tmp) / "args.log"
+            env = _me(env, {"STUB_ARGS_LOG": str(log)})
+            H.run_shell(cmd, ws, env, expect_rc=0)
+            argv = [r["argv"] for r in _args_records(log) if r["tool"] == "macs3"][-1]
+            assert _opt(argv, "--format") == expected, (label, argv)
+            if label == "chromap":
+                # Mutation: pre-fix hardcoded BAMPE fails the chromap assertion.
+                mutated = cmd.replace("--format $FORMAT", "--format BAMPE", 1)
+                assert mutated != cmd
+                mlog = Path(tmp) / "mut.log"
+                H.run_shell(mutated, ws, _me(env, {"STUB_ARGS_LOG": str(mlog)}), expect_rc=0)
+                margv = [r["argv"] for r in _args_records(mlog) if r["tool"] == "macs3"][-1]
+                assert _opt(margv, "--format") == "BAMPE" != expected
+
+
+@test
+def igv_path_replacements_exact_and_mutation():
+    script = H.ROOT / "scripts" / "igv_files_to_session.py"
+    full = ("results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3/"
+            "H3K4me3.consensus_peaks.bed")
+    with tempfile.TemporaryDirectory(prefix="chip-igv-script-") as tmp:
+        ws = Path(tmp)
+        lst = ws / "list.txt"
+        rep = ws / "replace.txt"
+        lst.write_text(f"{full}\t0,0,178\n", encoding="utf-8")
+        rep.write_text(f"H3K4me3.consensus_peaks.bed\t{full}\n", encoding="utf-8")
+        out1 = ws / "out1/igv_session.xml"
+        subprocess.run(
+            [sys.executable, str(script), str(out1), str(lst), str(rep),
+             "genome.fa", "--path_prefix", "../../"],
+            cwd=ws, check=True, capture_output=True, text=True,
+        )
+        xml = _read(out1)
+        assert xml.count(f'<Resource path="../../{full}"/>') == 1, xml
+        assert "H3K4me3/results/" not in xml, xml
+        listed = _read(ws / "out1/igv_files.txt").splitlines()
+        assert listed == [f"../../{full}"], listed
+        # Upstream flat-basename mapping must still be honoured.
+        lst2 = ws / "list2.txt"
+        rep2 = ws / "replace2.txt"
+        lst2.write_text("H3K4me3.consensus_peaks.bed\t0,0,178\n", encoding="utf-8")
+        rep2.write_text("H3K4me3.consensus_peaks.bed\tH3K4me3/H3K4me3.consensus_peaks.bed\n",
+                        encoding="utf-8")
+        out2 = ws / "out2/igv_session.xml"
+        subprocess.run(
+            [sys.executable, str(script), str(out2), str(lst2), str(rep2),
+             "genome.fa", "--path_prefix", "../../"],
+            cwd=ws, check=True, capture_output=True, text=True,
+        )
+        assert '<Resource path="../../H3K4me3/H3K4me3.consensus_peaks.bed"/>' in _read(out2)
+        # Mutation: the old unconditional substring replace doubles the path.
+        src = script.read_text(encoding="utf-8")
+        marker = "            ifile = replace_path(ifile, replaceFileDict)"
+        assert marker in src
+        mutated_src = src.replace(
+            marker,
+            "            for ofile, rfile in replaceFileDict.items():\n"
+            "                if ofile in ifile:\n"
+            "                    ifile = ifile.replace(ofile, rfile)",
+            1,
+        )
+        assert mutated_src != src
+        mut = ws / "mut_igv.py"
+        mut.write_text(mutated_src, encoding="utf-8")
+        out3 = ws / "out3/igv_session.xml"
+        subprocess.run(
+            [sys.executable, str(mut), str(out3), str(lst), str(rep),
+             "genome.fa", "--path_prefix", "../../"],
+            cwd=ws, check=True, capture_output=True, text=True,
+        )
+        assert "consensus/H3K4me3/results/" in _read(out3)
+
+
+@test
+def blacklist_regions_include_mode_end_to_end():
+    with tempfile.TemporaryDirectory(prefix="chip-blacklist-e2e-") as tmp:
+        ws, bin_dir, env = _setup(tmp)
+        plan, _ = H.plan_dry_run(["--arg", "make_blacklist_regions=true"])
+        H.run_shell(H.run_rule(plan, "reference::blacklist_regions")["command"],
+                    ws, env, expect_rc=0)
+        inc = "results/genome/chrom.sizes.include_regions.bed"
+        assert (ws / inc).stat().st_size > 0
+        p, _ = H.plan_dry_run(["--arg", f"blacklist={inc}",
+                               "--arg", "blacklist_mode=include"])
+        cmd = H.run_rule(p, "filter::bamtools_filter_S1_REP1")["command"]
+        _write(ws / "results/bwa/merged_library/S1_REP1.mLb.mkD.sorted.bam",
+               "RGHEADER|@RG\\tID:S1_REP1\n"
+               "READ\tincluded\tflag=1\tmapq=60\tchr=chr1\tstart=50\tend=60\n"
+               "READ\toutside\tflag=1\tmapq=60\tchr=chr1\tstart=500\tend=600\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        out = _read(ws / "results/bwa/merged_library/S1_REP1.mLb.flT.sorted.bam")
+        assert _read_names(out) == ["included"], out
+
+
+@test
+def deseq2_fallback_heatmap_contract_documented():
+    script = _read(H.ROOT / "scripts" / "deseq2_qc.r")
+    readme = _read(H.ROOT / "README.md")
+    assert 'S4Vectors::metadata(dds)$qc_transform' in script
+    assert '"log2(normalized+1)_fallback"' in script
+    assert "heatmap_breaks" in script and "breaks=heatmap_breaks" in script
+    assert "skipping heatmap page" not in script
+    assert "low-variance fallback" in readme
+    # Mutation: removing the transform provenance marker breaks the guard.
+    mutated = script.replace("S4Vectors::metadata(dds)$qc_transform",
+                             "S4Vectors::metadata(dds)$unrelated_transform", 1)
+    assert mutated != script
+    assert "S4Vectors::metadata(dds)$qc_transform" not in mutated
+    # Mutation: removing explicit heatmap breaks would drop the degenerate-
+    # distance fix and fail the heatmap guard.
+    mutated_heatmap = script.replace("breaks=heatmap_breaks,", "", 1)
+    assert mutated_heatmap != script and "breaks=heatmap_breaks" not in mutated_heatmap
 
 
 @test

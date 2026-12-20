@@ -70,34 +70,48 @@ def makedir(path):
 ############################################
 
 
+def replace_path(ifile, replaceFileDict):
+    """Apply an antibody.txt path mapping without re-expanding a path.
+
+    Upstream mappings use a basename -> relative-path pair, while this port's
+    antibody.txt maps a basename -> the already-root-relative full path. A
+    plain substring replacement rewrites the full path a second time
+    (consensus/H3K4me3/results/.../consensus/H3K4me3/...). Match exact paths
+    or a final path component only, and leave a path already equal to its
+    replacement unchanged.
+    """
+    for ofile, rfile in replaceFileDict.items():
+        if not ofile:
+            continue
+        if ifile == ofile:
+            ifile = rfile
+        elif ifile == rfile:
+            continue
+        elif ifile.endswith("/" + ofile) and not ifile.endswith("/" + rfile):
+            ifile = ifile[:-len(ofile)] + rfile
+    return ifile
+
+
 def igv_files_to_session(XMLOut, ListFile, ReplaceFile, Genome, PathPrefix=""):
     makedir(os.path.dirname(XMLOut))
 
     replaceFileDict = {}
-    fin = open(ReplaceFile, "r")
-    while True:
-        line = fin.readline()
-        if line:
+    with open(ReplaceFile, "r", encoding="utf-8") as fin:
+        for line in fin:
+            if not line.strip():
+                continue
             ofile, rfile = line.strip().split("\t")
             replaceFileDict[ofile] = rfile
-        else:
-            break
-            fin.close()
     fileList = []
-    fin = open(ListFile, "r")
-    while True:
-        line = fin.readline()
-        if line:
+    with open(ListFile, "r", encoding="utf-8") as fin:
+        for line in fin:
+            if not line.strip():
+                continue
             ifile, colour = line.strip().split("\t")
             if len(colour.strip()) == 0:
                 colour = "0,0,178"
-            for ofile, rfile in replaceFileDict.items():
-                if ofile in ifile:
-                    ifile = ifile.replace(ofile, rfile)
+            ifile = replace_path(ifile, replaceFileDict)
             fileList.append((PathPrefix.strip() + ifile, colour))
-        else:
-            break
-            fin.close()
     out_dir = os.path.dirname(XMLOut) or "."
     fout = open(os.path.join(out_dir, "igv_files.txt"), "w")
     for ifile, colour in fileList:

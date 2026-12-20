@@ -24,16 +24,26 @@ rm -f {output[0]}
 FILTER_ARGS="-F 0x004 -F 0x0008 -f 0x001"
 [ {config.keep_dups} = true ] || FILTER_ARGS="$FILTER_ARGS -F 0x0400"
 [ {config.keep_multi_map} = true ] || FILTER_ARGS="$FILTER_ARGS -q 1"
+case "{config.blacklist_mode}" in
+    exclude|include) ;;
+    *) echo "[chipseq] bamtools_filter: invalid blacklist_mode '{config.blacklist_mode}' (expected exclude or include)" >&2; exit 1 ;;
+esac
 # samtools view writes reads rejected by ANY selection criterion (-F/-f/-q/-L)
 # to -U (sam_view.c: process_aln rejection -> un_out). Applying flags/quality
 # and the blacklist exclusion in one command would therefore leak flag-failed
 # reads back through -U. Match upstream's semantics in two stages: first keep
-# only reads passing the flag/quality filters, then -L SELECTS blacklist-
-# overlapping reads, so -U holds exactly the non-blacklist reads to keep.
+# only reads passing the flag/quality filters, then apply the blacklist:
+#   exclude -> blacklist BED lists regions to remove; -U holds reads outside it
+#   include -> blacklist BED lists regions to keep (e.g. the output of
+#              make_blacklist_regions); -L selects reads overlapping it
 samtools view $FILTER_ARGS -b {input[0]} > "$SCRATCH/flagfiltered.bam"
 [ -s "$SCRATCH/flagfiltered.bam" ] || { echo "[chipseq] bamtools_filter: flag/quality filter produced no BAM" >&2; exit 1; }
 if [ -n "{config.blacklist}" ]; then
-    samtools view -L {config.blacklist} -U "$SCRATCH/filtered.bam" -b "$SCRATCH/flagfiltered.bam" > /dev/null
+    if [ "{config.blacklist_mode}" = "include" ]; then
+        samtools view -L {config.blacklist} -b "$SCRATCH/flagfiltered.bam" > "$SCRATCH/filtered.bam"
+    else
+        samtools view -L {config.blacklist} -U "$SCRATCH/filtered.bam" -b "$SCRATCH/flagfiltered.bam" > /dev/null
+    fi
 else
     mv "$SCRATCH/flagfiltered.bam" "$SCRATCH/filtered.bam"
 fi

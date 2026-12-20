@@ -180,6 +180,7 @@ python3 scripts/multiqc_workflow_summary.py \\
     --config gene_bed={config.gene_bed} \\
     --config macs_gsize={config.macs_gsize} \\
     --config blacklist={config.blacklist} \\
+    --config blacklist_mode={config.blacklist_mode} \\
     --config clip_r1={config.clip_r1} \\
     --config clip_r2={config.clip_r2} \\
     --config three_prime_clip_r1={config.three_prime_clip_r1} \\

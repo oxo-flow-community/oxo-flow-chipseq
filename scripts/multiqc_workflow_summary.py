@@ -95,6 +95,7 @@ SCHEMA_GROUPS = [
         ("raw_dir", "string", None),
         ("chrom_sizes", "string", None),
         ("fai", "string", None),
+        ("blacklist_mode", "string", None),
         ("antibody", "string", None),
         ("multi_antibody", "boolean", None),
         ("replicates_exist", "boolean", None),

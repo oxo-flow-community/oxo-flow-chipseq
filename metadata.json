@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-12-19",
+  "updated": "2026-12-20",
   "domain": "genomics",
   "tags": [
     "chip-seq",
@@ -149,7 +149,7 @@
       "annotation GTF (gtf)",
       "gene-body regions BED, derived upstream via GTF2BED (gene_bed, or derive with make_gene_bed=true)",
       "chromosome sizes file (chrom_sizes, or derive with make_chrom_sizes=true)",
-      "blacklist regions BED (blacklist)",
+      "blacklist regions BED (blacklist; blacklist_mode=\"exclude\" default for a true blacklist BED, or blacklist_mode=\"include\" for include-regions such as the make_blacklist_regions output)",
       "aligner index — BWA index directory (bwa_index: *.amb, *.ann, *.bwt, *.pac, *.sa); for aligner='bowtie2' a Bowtie2 index directory (bowtie2_index), for aligner='chromap' a Chromap index file (chromap_index), and for aligner='star' a STAR index directory (star_index). Each can be built from the FASTA with the matching make_bwa_index / make_bowtie2_index / make_chromap_index / make_star_index gated rule",
       "raw paired-end FASTQ reads per library: raw_dir/{pair_id}.{library}_R{1,2}.fastq.gz (the legacy raw_dir/{pair_id}_R{1,2}.fastq.gz pair is accepted only when library_ids has one entry), plus [[pairs]]/ip_ids metadata (multi-antibody runs add a metadata_file TSV with an antibody column; see README)",
       "compute: up to 12 CPUs / 72 GB per rule (bwa_mem, bowtie2_align, star_align, trimgalore, star_genomegenerate); most rules request 6 CPUs / 36 GB",

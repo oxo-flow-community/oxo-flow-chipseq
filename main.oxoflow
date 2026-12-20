@@ -105,6 +105,13 @@ bowtie2_index = ""
 chromap_index = ""
 star_index = ""
 make_star_index = false
+# `blacklist_mode` defines how the BED in `blacklist` is interpreted:
+#   exclude (default) — regions to remove; the filter keeps reads outside them
+#   include           — regions to keep; e.g. the output of
+#                       `make_blacklist_regions` (the complement of a blacklist)
+# Both modes implement the same upstream exclusion when given the matching BED
+# semantic; see README "Branch selection" / fidelity table.
+blacklist_mode = "exclude"
 bwa_min_score = 0
 keep_dups = false
 keep_multi_map = false
