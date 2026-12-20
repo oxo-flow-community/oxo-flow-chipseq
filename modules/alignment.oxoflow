@@ -118,9 +118,11 @@ else
     [ -s "$FQ1" ] && [ -s "$FQ2" ] || { echo "[chipseq] star_align: trimmed reads missing: $FQ1 $FQ2" >&2; exit 1; }
 fi
 [ -n "{config.star_index}" ] && [ -d "{config.star_index}" ] || { echo "[chipseq] star_align: star_index is empty or not a directory: '{config.star_index}'" >&2; exit 1; }
-# Faithful port of the 2.1.0 STAR_ALIGN module: no ext.args, so STAR runs
-# with its defaults (no --alignIntronMax / --alignEndsType, unlike the BWA
-# branch); --outSAMtype BAM Unsorted is appended by the module. The RG argv
+# Faithful port of the 2.1.0 STAR_ALIGN module plus the chipseq STAR ext.args
+# from conf/modules.config (aligner == 'star'): --runMode alignReads,
+# --alignIntronMax 1, --alignEndsType EndToEnd (end-to-end DNA alignments, no
+# splicing), --readFilesCommand zcat (gzip FASTQs), --runRNGseed 0
+# (deterministic output), and --outSAMattributes NH HI AS NM MD. The RG argv
 # carries ID, optional CN, and SM as separate shell words (upstream writes
 # shell quotes around the tags so bash strips them before exec; using an argv
 # array achieves the same without STAR seeing literal quotes and preserves
@@ -132,7 +134,7 @@ if [ -n "{config.seq_center}" ]; then
 fi
 RG_ARGS+=("SM:{pair_id}")
 mkdir -p results/bwa/library/log
-STAR --genomeDir {config.star_index} --readFilesIn "$FQ1" "$FQ2" --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --outSAMtype BAM Unsorted "${RG_ARGS[@]}"
+STAR --runMode alignReads --genomeDir {config.star_index} --readFilesIn "$FQ1" "$FQ2" --runThreadN {threads} --outFileNamePrefix "$SCRATCH/{pair_id}.{library}." --alignIntronMax 1 --alignEndsType EndToEnd --outSAMtype BAM Unsorted --readFilesCommand zcat --runRNGseed 0 --outSAMattributes NH HI AS NM MD "${RG_ARGS[@]}"
 # STAR_ALIGN emits Aligned.out.bam under its workdir; renaming to the
 # .Lb.bam name keeps the whole downstream chain (sort/merge/markdup/peaks)
 # shared with the BWA branch. The logs are published for MultiQC, which

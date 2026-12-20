@@ -352,7 +352,23 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
             assert f"bigwig/{p}.mLb.clN.bigWig" in xml
         for p in ip_ids:
             assert f"{p}_peaks.broadPeak" in xml
-        assert "H3K4me3.consensus_peaks.bed" in xml
+        cons_rel = ("results/bwa/merged_library/macs3/broad_peak/consensus/"
+                    "H3K4me3/H3K4me3.consensus_peaks.bed")
+        assert f"{cons_rel}\t0,0,178" in listed, listed
+        assert f'<Resource path="../../../{cons_rel}"/>' in xml, xml
+        assert "H3K4me3/results/" not in xml and "consensus/H3K4me3/consensus/H3K4me3" not in xml
+        H.assert_igv_resources_exist(ws / "results/igv/broad_peak/igv_session.xml", 7)
+        # Mutation: the old '../../' prefix (with results/... entries) puts
+        # every resource under results/results/... and resolves to nothing.
+        old_prefix_cmd = cmd.replace("--path_prefix '../../../'", "--path_prefix '../../'", 1)
+        assert old_prefix_cmd != cmd
+        H.run_shell(old_prefix_cmd, ws, env, expect_rc=0)
+        bad_xml = ws / "results/igv/broad_peak/igv_session.xml"
+        missing = H.igv_missing_resource_paths(bad_xml)
+        assert len(missing) == 7, missing
+        assert all("/results/results/" in str((bad_xml.parent / p).resolve()) for p in missing), missing
+        # restore the good-session state used by the fail-closed cases below
+        H.run_shell(cmd, ws, env, expect_rc=0)
         assert (ws / "results/genome/genome.fa").stat().st_size > 0
         # missing current bigWig fails closed (stale file does not satisfy it)
         (ws / "results/bwa/merged_library/bigwig/S1_REP1.mLb.clN.bigWig").unlink()
@@ -382,6 +398,11 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
         nxml = _read(ws / "results/igv/narrow_peak/igv_session.xml")
         assert "narrow_peak/S1_REP1_peaks.narrowPeak" in nxml
         assert "broad_peak/S1_REP1_peaks.broadPeak" not in nxml
+        ncons_rel = ("results/bwa/merged_library/macs3/narrow_peak/consensus/"
+                     "H3K4me3/H3K4me3.consensus_peaks.bed")
+        assert f'<Resource path="../../../{ncons_rel}"/>' in nxml, nxml
+        assert "H3K4me3/results/" not in nxml and "consensus/H3K4me3/consensus/H3K4me3" not in nxml
+        H.assert_igv_resources_exist(ws / "results/igv/narrow_peak/igv_session.xml", 7)
     # multi-antibody IGV enumerates only the current metadata antibodies
     pm, _ = H.plan_dry_run(["--profile", "multi_antibody"])
     with tempfile.TemporaryDirectory(prefix="chip-igv-multi-") as tmp:
@@ -411,6 +432,13 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
         assert not any("H3K9me3" in x for x in listed), listed
         joined = "\n".join(listed)
         assert "H3K4me3.consensus_peaks.bed" in joined and "H3K27ac.consensus_peaks.bed" in joined
+        mxml = _read(ws / "results/igv/broad_peak/igv_session.xml")
+        for ab in ("H3K4me3", "H3K27ac"):
+            rel = (f"results/bwa/merged_library/macs3/broad_peak/consensus/{ab}/"
+                   f"{ab}.consensus_peaks.bed")
+            assert f'<Resource path="../../../{rel}"/>' in mxml, mxml
+            assert f"consensus/{ab}/results/" not in mxml and f"consensus/{ab}/consensus/{ab}" not in mxml
+        H.assert_igv_resources_exist(ws / "results/igv/broad_peak/igv_session.xml", 14)
         # a current antibody missing its consensus fails closed
         (ws / "results/bwa/merged_library/macs3/broad_peak/consensus/H3K27ac/H3K27ac.consensus_peaks.bed").unlink()
         proc = H.run_shell(cmd, ws, env)

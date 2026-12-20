@@ -531,7 +531,7 @@ if TOOL == "STAR":
     if fail_or_noout("STAR"):
         sys.exit(0)
     prefix = opt_value("--outFileNamePrefix", "star.")
-    if "--runMode" in ARGS:
+    if opt_value("--runMode") == "genomeGenerate":
         gdir = Path(opt_value("--genomeDir", "."))
         gdir.mkdir(parents=True, exist_ok=True)
         write(gdir / "SA", "SA\n")
@@ -539,6 +539,7 @@ if TOOL == "STAR":
         write(gdir / "genomeParameters.txt", "stub\n")
         write(gdir / "chrNameLength.txt", "chr1\t20000\nchr2\t10000\n")
         sys.exit(0)
+    assert opt_value("--runMode") in (None, "alignReads"), ARGS
     names = read_names(opt_value("--readFilesIn", ""))
     rg_tokens = []
     if "--outSAMattrRGline" in ARGS:

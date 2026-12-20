@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,3 +139,39 @@ def write_fastq_gz(path, names, read_len=20, tag=""):
 
 def dry_run_plan_summary(plan):
     return plan["summary"]
+
+
+def igv_resource_paths(xml_path):
+    """Return (resource_paths, genome) from an IGV session XML."""
+    root = ET.parse(str(xml_path)).getroot()
+    resources = [el.attrib.get("path", "") for el in root.findall("./Resources/Resource")]
+    return resources, root.attrib.get("genome", "")
+
+
+def assert_igv_resources_exist(xml_path, expected_count=None):
+    """Resolve every IGV resource relative to the actual XML location and
+    require each referenced file (and a relative genome path) to exist."""
+    xml_path = Path(xml_path)
+    resources, genome = igv_resource_paths(xml_path)
+    if expected_count is not None:
+        assert len(resources) == expected_count, (len(resources), resources)
+    for rel in resources:
+        assert rel and not rel.startswith("/"), ("resource must be relative", rel)
+        target = (xml_path.parent / rel).resolve()
+        assert target.is_file() and target.stat().st_size > 0, (rel, target)
+    if genome and "/" in genome and not genome.startswith("/"):
+        genome_path = (xml_path.parent / genome).resolve()
+        assert genome_path.is_file() and genome_path.stat().st_size > 0, (genome, genome_path)
+    return resources, genome
+
+
+def igv_missing_resource_paths(xml_path):
+    """Return resource entries that do not resolve to files from XML location."""
+    xml_path = Path(xml_path)
+    resources, _ = igv_resource_paths(xml_path)
+    missing = []
+    for rel in resources:
+        target = (xml_path.parent / rel).resolve()
+        if not (target.is_file() and target.stat().st_size > 0):
+            missing.append(rel)
+    return missing

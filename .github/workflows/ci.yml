@@ -20,5 +20,12 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
+      - name: Install R for executed DESeq2 QC script tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends r-base-core
+          Rscript --version
+          R CMD INSTALL --version
+
       - name: Validate, lint, dry-run and branch-complete shell tests
         run: ./test/run.sh

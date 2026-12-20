@@ -120,6 +120,7 @@ echo "==> plan matrix + executed stub shell tests"
 OXO="$OXO" python3 test/test_plans.py
 OXO="$OXO" python3 test/test_shells.py
 OXO="$OXO" python3 test/test_review_fixes.py
+python3 test/test_deseq2_r.py
 
 echo "==> igv script writes its sidecar beside the session, not in cwd"
 mkdir -p "$TMPBASE/igv/work"
@@ -127,7 +128,7 @@ printf 'results/foo.bed\t0,0,178\n' > "$TMPBASE/igv/list.txt"
 : > "$TMPBASE/igv/replace.txt"
 ( cd "$TMPBASE/igv/work" && python3 "$REPO/scripts/igv_files_to_session.py" \
     "$TMPBASE/igv/out/igv_session.xml" "$TMPBASE/igv/list.txt" \
-    "$TMPBASE/igv/replace.txt" genome.fa --path_prefix '../../' )
+    "$TMPBASE/igv/replace.txt" genome.fa --path_prefix '../../../' )
 [ -s "$TMPBASE/igv/out/igv_session.xml" ] || { echo "igv session XML not written"; exit 1; }
 [ -s "$TMPBASE/igv/out/igv_files.txt" ] || { echo "igv sidecar not written beside XML"; exit 1; }
 [ ! -e "$TMPBASE/igv/work/igv_files.txt" ] || { echo "igv sidecar leaked into cwd"; exit 1; }

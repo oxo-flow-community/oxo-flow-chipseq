@@ -3,7 +3,9 @@
 # default; enable with the config keys in main.oxoflow):
 #   make_gene_bed          -> GTF2BED (derive gene-body BED from the GTF)
 #   make_blacklist_regions -> GENOME_BLACKLIST_REGIONS (complement of the
-#                             blacklist against the chromosome sizes)
+#                             blacklist against the chromosome sizes; the
+#                             resulting include-regions BED is consumed with
+#                             config.blacklist_mode = "include")
 #   make_chrom_sizes       -> CUSTOM_GETCHROMSIZES (derive chrom.sizes and
 #                             the FASTA index from the fasta)
 #   make_bwa_index         -> BWA_INDEX (build the BWA index from the fasta
