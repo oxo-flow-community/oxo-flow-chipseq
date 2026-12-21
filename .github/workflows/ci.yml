@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install oxo-flow 0.36.1 (pinned release, checksum verified)
+      - name: Install oxo-flow 0.38.0 (pinned release, checksum verified)
         run: |
           curl -fL -o oxo-flow.tar.gz \
-            https://github.com/Traitome/oxo-flow/releases/download/v0.36.1/oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz
-          echo "bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f  oxo-flow.tar.gz" | sha256sum -c -
+            https://github.com/Traitome/oxo-flow/releases/download/v0.38.0/oxo-flow-v0.38.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "a8896481d03e1145925c1c3b58676ca8a3015d6ee657ff661d0b9ce9180cd84e  oxo-flow.tar.gz" | sha256sum -c -
           tar xzf oxo-flow.tar.gz
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version

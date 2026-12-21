@@ -4,9 +4,12 @@
 # with the wildcard-scoped gate `when = "wildcard.control != ''"` on every
 # per-pair rule: a pair without a control (control-only samples declare none)
 # never enters the peak DAG, so the empty {control} binding can never render a
-# ".mLb.clN.sorted.bam" empty-sample path. `optional = true` alone is not
-# enough: the missing-input skip is not applied on the slurm cluster backend
-# (live: macs3 callpeak C1_REP1 read results/.../.mLb.clN.sorted.bam).
+# ".mLb.clN.sorted.bam" empty-sample path. These rules are NOT marked
+# `optional`: on oxo-flow >= 0.38 optional inputs are resolved against files
+# already on disk at plan time, which silently skipped every planned-producer
+# consumer (MACS3/FRiP/HOMER/plotFingerprint/MultiQC). Their inputs are
+# guaranteed by the `when` gates and the upstream DAG (macs3_callpeak ->
+# frip/annotation -> consensus), so they are declared as hard inputs.
 # Keep config.ip_ids in sync with [[pairs]] (see README).
 #
 # The upstream `narrow_peak` parameter switches the whole chain: MACS3 args
@@ -31,7 +34,6 @@ output = [
     "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak",
     "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls",
 ]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/macs3_callpeak.{pair_id}.XXXXXX")
@@ -86,7 +88,6 @@ output = [
     "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.xls",
     "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_summits.bed",
 ]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/macs3_callpeak_narrow.{pair_id}.XXXXXX")
@@ -139,7 +140,6 @@ input = [
     "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak",
 ]
 output = ["results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.FRiP.txt"]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/frip_score.{pair_id}.XXXXXX")
@@ -186,7 +186,6 @@ input = [
     "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak",
 ]
 output = ["results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.FRiP.txt"]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/frip_score_narrow.{pair_id}.XXXXXX")
@@ -237,7 +236,6 @@ output = [
     "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.peak_count_mqc.tsv",
     "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.FRiP_mqc.tsv",
 ]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_custom_peaks.{pair_id}.XXXXXX")
@@ -276,7 +274,6 @@ output = [
     "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.peak_count_mqc.tsv",
     "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.FRiP_mqc.tsv",
 ]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/multiqc_custom_peaks_narrow.{pair_id}.XXXXXX")
@@ -309,7 +306,6 @@ input = [
     "{config.gtf}",
 ]
 output = ["results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.annotatePeaks.txt"]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/homer_annotatepeaks.{pair_id}.XXXXXX")
@@ -340,7 +336,6 @@ input = [
     "{config.gtf}",
 ]
 output = ["results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.annotatePeaks.txt"]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/homer_annotatepeaks_narrow.{pair_id}.XXXXXX")
@@ -385,8 +380,8 @@ mv "$SCRATCH/macs3_peak.summary.txt" "$SCRATCH/macs3_peak.plots.pdf" results/bwa
 when = "!config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc"
 # No depends_on: the ip_ids-scoped expand_inputs below already edges to the IP callpeak
 # instances. A rule-level depends_on would also edge to the control samples, whose
-# callpeak instances skip (optional, empty {control}) and then block this rule (the
-# engine blocks any non-optional rule with a skipped-no-output dependency).
+# callpeak instances never instantiate (when: wildcard.control == '') and would
+# block this rule as a missing dependency.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
 ]

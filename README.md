@@ -28,7 +28,7 @@ consensus chain once per antibody (see
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow >= 0.36.1**. The recommended route is the release binary:
+Requires **oxo-flow >= 0.38.0** (the tested/pinned release). The recommended route is the release binary:
 
 ```bash
 curl -fL -o oxo-flow.tar.gz https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
@@ -174,11 +174,11 @@ ported are listed with reasons.
 | SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); strict shell, validates non-empty BAM list and counts/summary in scratch before moving; gated on `narrow_peak=false` |
 | DESEQ2_QC (local) | `deseq2_qc` | R 4.2, DESeq2 1.38.0, optparse 1.7.3, ggplot2 3.4.2, pheatmap 1.0.12, RColorBrewer 1.1_3 | identical invocation (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7 --vst TRUE`, header sed `_1` suffixes, mv to deseq2/), with a documented low-variance fallback: when `varianceStabilizingTransformation` errors, it emits a warning, uses `log2(normalized counts + 1)` for PCA/clustering, and records `metadata(dds)$qc_transform = "log2(normalized+1)_fallback"`; degenerate all-equal sample distances get explicit non-degenerate `pheatmap` breaks so the heatmap page is still produced instead of being skipped; strict shell, scratch-isolated and all outputs validated; gated on `narrow_peak=false` |
 | IGV (local) | `igv` | python 3.8.3 | identical session XML via `igv_files_to_session.py ... --path_prefix '../../../'`, so `results/...` resource entries resolve from the published XML directory `results/igv/{broad_peak,narrow_peak}/` to the actual `results/...` files (and `../../genome/genome.fa` resolves to `results/genome/genome.fa`); layout tests assert every resource path exists for single-antibody, multi-antibody, broad and narrow sessions; genome.fa publish, consensus guard; `antibody.txt` path mappings are exact/final-component replacements, so a root-relative consensus path already equal to its mapping is not expanded twice; the input lists are **pinned to the current run**: bigWigs iterate `config.pair_ids`, peaks iterate `config.ip_ids`, consensus/antibody.txt use `config.antibody` (or the `metadata_file` antibody set in multi-antibody mode, parsed header-aware by `scripts/metadata_antibodies.py`), so stale files from removed samples cannot enter sessions; unexpected consensus outputs not present in `[config].metadata_file` also fail closed (catching drift/stale consensus directories); strict shell, scratch-isolated, missing current inputs fail closed while `skip_consensus_peaks` leaves consensus optional; gated on `narrow_peak=false` |
-| MULTIQC (local) | `multiqc` | multiqc 1.23, plotly 5.24.1, kaleido 0.2.1 | upstream mechanism replicated with per-rule scratch: `scripts/multiqc_config_with_library.py` derives `$SCRATCH/multiqc_config.yml` from `assets/multiqc_config.yml` (injecting a single-library suffix-cleanup regex only when `library_ids` has one entry; multi-library runs keep `.{library}` names distinct, and the static `.Lb` cleanup entry is gone) and it is passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); `optional = "any"` plus the unconditional `multiqc_workflow_summary` input keeps MultiQC runnable when skip flags disable optional QC producers (absent `expand_inputs` entries are tolerated, matching upstream's `.ifEmpty([])` channels); config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false`. Known limitation: MultiQC scans `.` like upstream, so stale result files from samples removed from the workflow are not generically pruned; such files should be cleaned or the run started in a fresh workdir |
+| MULTIQC (local) | `multiqc` | multiqc 1.23, plotly 5.24.1, kaleido 0.2.1 | upstream mechanism replicated with per-rule scratch: `scripts/multiqc_config_with_library.py` derives `$SCRATCH/multiqc_config.yml` from `assets/multiqc_config.yml` (injecting a single-library suffix-cleanup regex only when `library_ids` has one entry; multi-library runs keep `.{library}` names distinct, and the static `.Lb` cleanup entry is gone) and it is passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); hard (non-optional) inputs (`multiqc_workflow_summary` plus conditional QC patterns in `expand_inputs`, whose absent entries are tolerated when skip flags disable producers, matching upstream's `.ifEmpty([])` channels; deliberately non-optional so clean-tree plans on oxo-flow 0.38 keep the report); config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false`. Known limitation: MultiQC scans `.` like upstream, so stale result files from samples removed from the workflow are not generically pruned; such files should be cleaned or the run started in a fresh workdir |
 | MACS2_CALLPEAK / FRIP_SCORE / MULTIQC_CUSTOM_PEAKS / HOMER_ANNOTATEPEAKS / PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS / MACS3_CONSENSUS / HOMER_ANNOTATEPEAKS (consensus) / ANNOTATE_BOOLEAN_PEAKS / SUBREAD_FEATURECOUNTS / DESEQ2_QC / IGV / MULTIQC — narrow_peak mode | `*_narrow` rules (13) | same tools | identical commands with the upstream narrow_peak layout: MACS3 without `--broad/--broad-cutoff` (plus `*_summits.bed`), `narrowPeak` suffixes everywhere, `narrow_peak/` dirs (macs3, consensus, igv, multiqc), consensus merge of columns 2-10 (`collapse` x9) and `--is_narrow_peak`; all gated on `narrow_peak=true` |
 | GTF2BED | `gtf2bed` | perl 5.26.2 | gated (`make_gene_bed`); runs the upstream `bin/gtf2bed` script verbatim; output fixed at `results/genome/gene.bed` (upstream names it after the GTF basename) |
 | GENOME_BLACKLIST_REGIONS | `blacklist_regions` | bedtools 2.30.0 | gated (`make_blacklist_regions`); identical `sortBed \| complementBed` pipeline producing `chrom.sizes.include_regions.bed` (a regions-to-keep file: point `blacklist` at it with `blacklist_mode = "include"`; the default `blacklist_mode = "exclude"` expects a true blacklist BED) |
-| CUSTOM_GETCHROMSIZES | `getchromsizes` | samtools 1.20 | gated (`make_chrom_sizes`); identical script (`samtools faidx` + `cut -f 1,2`); runs in per-rule scratch on a symlink to the FASTA (the user's reference files are never touched), validates scratch `genome.fa.fai`/`chrom.sizes`, clears stale declared outputs before the tool call, and publishes only `results/genome/chrom.sizes` + `results/genome/genome.fa.fai` (upstream names them `{fasta}.sizes` / `{fasta}.fai`; no `results/genome/genome.fa` symlink is published) |
+| CUSTOM_GETCHROMSIZES | `getchromsizes` | samtools 1.20 | gated (`make_chrom_sizes`); identical script (`samtools faidx` + `cut -f 1,2`); runs in per-rule scratch on a symlink to the FASTA with absolute-safe path resolution (relative paths are prefixed with `$PWD`, absolute paths are used as-is and validated non-dangling; the user's reference files are never touched), validates scratch `genome.fa.fai`/`chrom.sizes`, clears stale declared outputs before the tool call, and publishes only `results/genome/chrom.sizes` + `results/genome/genome.fa.fai` (upstream names them `{fasta}.sizes` / `{fasta}.fai`; no `results/genome/genome.fa` symlink is published) |
 | BWA_INDEX | `bwa_index_build` | bwa 0.7.18 | gated (`aligner='bwa' && make_bwa_index`); identical command (`bwa index -p {prefix} {fasta}`); all five index files are built/validated in scratch after clearing stale outputs, then moved to the fixed `results/bwa/index/genome` prefix (upstream names the files after the fasta basename — `bwa_mem` locates the index by `find`, so the prefix is transparent) |
 | BOWTIE2_BUILD | `bowtie2_index_build` | bowtie2 2.5.2 | gated (`aligner='bowtie2' && make_bowtie2_index`); identical command (`bowtie2-build --threads`); the six index files are built/validated in scratch after clearing stale outputs, then moved to the fixed `results/bowtie2/index/genome` base (upstream names the files after the fasta basename — `bowtie2_align` locates the index by `find`, so the base is transparent) |
 | CHROMAP_INDEX | `chromap_index_build` | chromap 0.2.6 | gated (`aligner='chromap' && make_chromap_index`); identical command (`chromap -i -t -r -o`); index built/validated in scratch after clearing stale output, then moved to `results/chromap/index/genome.index` (upstream names it `{fasta.baseName}.index`) |
@@ -256,22 +256,25 @@ ported are listed with reasons.
   instance per `pair_id`.
 - **Skip flags keep the DAG consistent**: every `skip_*` toggle gates only
   its own producers (matching upstream), while aligners accept raw reads when
-  `skip_trimming=true`, and the IGV/MultiQC report rules are
-  `optional = "any"` with conditional inputs moved to `expand_inputs`, so
-  they remain schedulable and run with the surviving QC outputs when
-  `skip_fastqc`, `skip_qc`, `skip_picard_metrics`, `skip_preseq`,
-  `skip_spp`, `skip_plot_profile`, `skip_plot_fingerprint`,
-  `skip_peak_annotation`, `skip_peak_qc`, `skip_consensus_peaks` or
-  `skip_deseq2_qc` are set. `skip_consensus_peaks` no longer requires
-  `skip_igv`/`skip_multiqc`: IGV omits the consensus lists, MultiQC reports
-  the remaining QC sections (upstream passes `.ifEmpty([])` channels).
-  Because `optional = "any"` skips a rule only when **all** declared inputs
-  are missing, `star_align` declares `{config.fasta}` in addition to its reads
-  and index so an empty `star_index` or missing reads still runs the
-  fail-closed shell instead of silently skipping the rule. Direct failed
-  dependencies do block optional rules; only an indirect failure chain
-  through skipped/blocked intermediate rules can allow an optional report
-  rule to run, and the overall run verdict still fails.
+  `skip_trimming=true`. Conditional QC/peak producers of IGV and MultiQC are
+  wired through `expand_inputs` (absent entries are tolerated, matching
+  upstream's `.ifEmpty([])` channels), so the reports remain schedulable and
+  run with the surviving QC outputs when `skip_fastqc`, `skip_qc`,
+  `skip_picard_metrics`, `skip_preseq`, `skip_spp`, `skip_plot_profile`,
+  `skip_plot_fingerprint`, `skip_peak_annotation`, `skip_peak_qc`,
+  `skip_consensus_peaks` or `skip_deseq2_qc` are set.
+  `skip_consensus_peaks` no longer requires `skip_igv`/`skip_multiqc`: IGV
+  omits the consensus lists, MultiQC reports the remaining QC sections.
+- **No `optional` on `when`-gated / planned-producer rules**: on oxo-flow
+  >= 0.38, `optional` inputs are resolved against files already present on
+  disk at plan time, before planned producers run. Marking the MACS3, FRiP,
+  HOMER, plotFingerprint, MultiQC or IGV rules optional therefore skipped
+  them on a clean tree even though their producers were in the plan. Those
+  rules now declare hard inputs guaranteed by their `when` gates and the
+  upstream DAG. Alternative-candidate rules (read QC/trimming and aligners,
+  whose inputs are trimmed vs raw/legacy FASTQs) keep `optional = "any"` and
+  still declare `{config.fasta}`, so an empty `star_index` or missing reads
+  runs the fail-closed shell instead of silently skipping the rule.
 - **MultiQC config**: `path_filters` and `report_section_order` were adapted
   to the port's `results/` layout and the `antibody.txt` convention; the
   `multiqc_multi` variant scans the per-antibody `consensus/{antibody}/`
@@ -382,7 +385,7 @@ group even if the table defines only one group; the single-antibody
 
 Multi-antibody mode uses the oxo-flow `input_groups` grouping, the
 `metadata_file` binding and pair-level `when` (introduced in oxo-flow
-0.17; this port is validated and CI-pinned on oxo-flow 0.36.1, the
+0.17; this port is validated and CI-pinned on oxo-flow 0.38.0, the
 declared minimum in `metadata.json`). Because `[workflow] metadata_file`
 drives the engine binding while rule shells can only read
 `[config] metadata_file`, the path is declared in both tables (the static
@@ -421,7 +424,7 @@ degenerate-distance pheatmap breaks, with mutation checks that run the pre-PR
 main script logic and verify the new assertions fail. The Python test files
 use the Python 3 standard library only and are AST-checked for Python 3.8
 grammar compatibility. CI installs `r-base-core` (for `Rscript` and
-`R CMD INSTALL`) and runs the suite on every push with oxo-flow v0.36.1
+`R CMD INSTALL`) and runs the suite on every push with oxo-flow v0.38.0
 pinned and checksum-verified.
 
 ## License

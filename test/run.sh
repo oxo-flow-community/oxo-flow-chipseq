@@ -38,7 +38,9 @@ for r in qc::fastqc_library_Lb_S1_REP1 qc::trimgalore_library_Lb_S1_REP1 \
          filter::bam_remove_orphans_S1_REP1 filter::sort_filter_S1_REP1 \
          filter::picard_collectmultiplemetrics_S1_REP1 filter::phantompeakqualtools_S1_REP1 \
          filter::multiqc_custom_phantompeakqualtools_S1_REP1 \
+         tracks::deeptools_plotfingerprint_S1_REP1 \
          peaks::macs3_callpeak_S1_REP1 peaks::frip_score_S1_REP1 \
+         peaks::multiqc_custom_peaks_S1_REP1 peaks::homer_annotatepeaks_S1_REP1 \
          consensus::annotate_boolean_peaks report::igv report::multiqc; do
     plan_has run "$r" "$TMPBASE/plan-default.txt" \
         || { echo "default plan: $r not scheduled"; exit 1; }
@@ -50,6 +52,9 @@ for r in peaks::macs3_callpeak_narrow_S1_REP1 consensus::annotate_boolean_peaks_
         echo "default plan: $r must not run"; exit 1
     fi
 done
+if grep -q 'optional inputs missing' "$TMPBASE/plan-default.txt"; then
+    echo "default plan: required rules were optional-skipped"; exit 1
+fi
 echo "  broad/single-antibody rules on; narrow/multi twins off"
 
 echo "==> dry-run: multi-library fans read QC/alignment per library and merges once"

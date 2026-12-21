@@ -173,7 +173,6 @@ output = [
     "results/bwa/merged_library/deepTools/plotFingerprint/{pair_id}.mLb.clN.plotFingerprint.raw.txt",
     "results/bwa/merged_library/deepTools/plotFingerprint/{pair_id}.mLb.clN.plotFingerprint.qcmetrics.txt",
 ]
-optional = true
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_plotfingerprint.{pair_id}.XXXXXX")

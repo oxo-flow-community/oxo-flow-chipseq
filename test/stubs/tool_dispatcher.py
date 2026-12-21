@@ -273,6 +273,11 @@ if TOOL == "samtools":
     if sub == "faidx":
         pos = positionals(skip_values={"-o"}, argv=rest)
         path = pos[0] if pos else ""
+        # Model samtools faidx's real open: a dangling symlink (e.g. the old
+        # $PWD/<absolute-path> bug) must fail instead of silently writing a .fai.
+        if not path or not Path(path).exists():
+            print(f"samtools stub: faidx: could not open '{path}'", file=sys.stderr)
+            sys.exit(1)
         out = opt_value("-o", path + ".fai")
         write(out, "chr1\t20000\t1\t80\t81\nchr2\t10000\t20100\t80\t81\n")
         sys.exit(0)

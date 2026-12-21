@@ -515,6 +515,49 @@ def reference_index_rules_scratch_stale_and_mutations():
 
 
 @test
+def getchromsizes_absolute_fasta_branch_and_mutation():
+    """Gated make_chrom_sizes must accept an absolute config.fasta path."""
+    abs_fasta = str((H.ROOT / "test/fixtures/references/genome.fa").resolve())
+    plan, _ = H.plan_dry_run(["--arg", "make_chrom_sizes=true",
+                              "--arg", f"fasta={abs_fasta}"])
+    rule = H.run_rule(plan, "reference::getchromsizes")
+    assert rule["status"] == "run"
+    cmd = rule["command"]
+    assert f'/*) FASTA="{abs_fasta}" ;;' in cmd, cmd
+    assert f'ln -s "$FASTA" "$SCRATCH/genome.fa"' in cmd
+    with tempfile.TemporaryDirectory(prefix="chip-chromsizes-abs-") as tmp:
+        ws, bin_dir, env = _setup(tmp)
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        sizes = _read(ws / "results/genome/chrom.sizes")
+        assert "chr1\t20000" in sizes and "chr2\t10000" in sizes, sizes
+        fai = _read(ws / "results/genome/genome.fa.fai")
+        assert "chr1\t20000" in fai, fai
+        # relative fasta path still works through the *) branch
+        prel, _ = H.plan_dry_run(["--arg", "make_chrom_sizes=true"])
+        rel_cmd = H.run_rule(prel, "reference::getchromsizes")["command"]
+        assert 'FASTA="$PWD/test/fixtures/references/genome.fa"' in rel_cmd, rel_cmd
+        H.run_shell(rel_cmd, ws, env, expect_rc=0)
+        # mutation: the pre-fix unconditional $PWD/ prefix yields a dangling
+        # symlink, which samtools faidx (modelled to open the path) rejects.
+        prefix = cmd.split('case "', 1)[0]
+        suffix = cmd.rsplit("samtools faidx", 1)[1]
+        old_cmd = prefix + f'ln -s "$PWD/{abs_fasta}" "$SCRATCH/genome.fa"\nsamtools faidx' + suffix
+        proc = H.run_shell(old_cmd, ws, env)
+        assert proc.returncode != 0 and "could not open" in proc.stderr, proc.stderr
+        assert not (ws / "results/genome/chrom.sizes").exists()
+        # a genuinely missing absolute fasta fails closed at plan time on 0.38
+        miss_plan = H.run_oxo(["dry-run", "main.oxoflow", "--rerun", "--json",
+                               "--arg", "make_chrom_sizes=true",
+                               "--arg", "fasta=/nonexistent/ref.fa"], check=False)
+        assert miss_plan.returncode != 0
+        assert "/nonexistent/ref.fa" in (miss_plan.stderr + miss_plan.stdout)
+        # and the rendered shell guard rejects a dangling absolute symlink
+        guard_cmd = cmd.replace(f'FASTA="{abs_fasta}"', 'FASTA="/nonexistent/ref.fa"')
+        proc = H.run_shell(guard_cmd, ws, env)
+        assert proc.returncode != 0 and "reference FASTA not found" in proc.stderr, proc.stderr
+
+
+@test
 def report_narrow_multi_branches():
     pairs = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2", "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2"]
     ips = ["S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"]
