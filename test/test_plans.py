@@ -342,7 +342,7 @@ def static_contracts():
             assert (H.ROOT / env_rel).exists(), (mod.name, env_rel)
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
     assert meta["rule_count"] == rule_count == 84, (meta["rule_count"], rule_count)
-    assert meta["installation"]["engine"] == "oxo-flow >= 0.36.1"
+    assert meta["installation"]["engine"] == "oxo-flow >= 0.38.0"
     # every declared env spec exists and pins every non-pip dependency
     for spec in sorted((H.ROOT / "envs").glob("*.yaml")):
         if spec.name.startswith("._"):
