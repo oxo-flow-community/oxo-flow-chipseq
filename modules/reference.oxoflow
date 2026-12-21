@@ -141,7 +141,14 @@ mkdir -p results/genome
 # then moved to results/genome/: point config.chrom_sizes and config.fai
 # at the generated files when make_chrom_sizes = true.
 rm -f results/genome/chrom.sizes results/genome/genome.fa.fai
-ln -s "$PWD/{config.fasta}" "$SCRATCH/genome.fa"
+# Absolute-safe reference resolution: a configured absolute path must not be
+# prefixed with $PWD (which yielded $PWD//abs/path and a dangling symlink).
+case "{config.fasta}" in
+    /*) FASTA="{config.fasta}" ;;
+    *)  FASTA="$PWD/{config.fasta}" ;;
+esac
+ln -s "$FASTA" "$SCRATCH/genome.fa"
+[ -e "$SCRATCH/genome.fa" ] || { echo "[chipseq] getchromsizes: reference FASTA not found: $FASTA" >&2; exit 1; }
 samtools faidx "$SCRATCH/genome.fa"
 [ -s "$SCRATCH/genome.fa.fai" ] || { echo "[chipseq] getchromsizes did not produce genome.fa.fai" >&2; exit 1; }
 cut -f 1,2 "$SCRATCH/genome.fa.fai" > "$SCRATCH/chrom.sizes"

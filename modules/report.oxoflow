@@ -15,7 +15,6 @@ description = "IGV session file and MultiQC report"
 name = "igv"
 description = "Create IGV session file (local nf-core/chipseq module)"
 input = ["{config.fasta}"]
-optional = "any"
 output = [
     "results/igv/broad_peak/igv_session.xml",
     "results/igv/broad_peak/igv_files_orig.txt",
@@ -64,8 +63,10 @@ when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.
-# optional = "any" keeps the report running when skip flags remove optional producers (and
-# avoids the engine's skipped-upstream dependency block); the fasta input always exists.
+# Hard (non-optional) rule: {config.fasta} always exists and cancel/skip-gated
+# producers are wired through expand_inputs, whose absent entries are tolerated.
+# Do not mark this rule optional: on oxo-flow >= 0.38 optional inputs are matched
+# against files already on disk at plan time, so the report would be skipped.
 depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig", variables = { pair_id = "config.pair_ids" } },
@@ -85,7 +86,6 @@ conda = "envs/python.yaml"
 name = "igv_narrow"
 description = "Create IGV session file (local nf-core/chipseq module, narrow_peak mode)"
 input = ["{config.fasta}"]
-optional = "any"
 output = [
     "results/igv/narrow_peak/igv_session.xml",
     "results/igv/narrow_peak/igv_files_orig.txt",
@@ -134,8 +134,10 @@ when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.
-# optional = "any" keeps the report running when skip flags remove optional producers (and
-# avoids the engine's skipped-upstream dependency block); the fasta input always exists.
+# Hard (non-optional) rule: {config.fasta} always exists and cancel/skip-gated
+# producers are wired through expand_inputs, whose absent entries are tolerated.
+# Do not mark this rule optional: on oxo-flow >= 0.38 optional inputs are matched
+# against files already on disk at plan time, so the report would be skipped.
 depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus_narrow"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig", variables = { pair_id = "config.pair_ids" } },
@@ -235,7 +237,6 @@ conda = "envs/python.yaml"
 name = "multiqc"
 description = "Aggregate QC into a MultiQC report (local nf-core/chipseq module)"
 input = ["results/multiqc/workflow_summary_mqc.yaml"]
-optional = "any"
 output = [
     "results/multiqc/broad_peak/multiqc_report.html",
     "results/multiqc/broad_peak/multiqc_data",
@@ -263,9 +264,11 @@ done
 mv "$SCRATCH/multiqc_report.html" "$SCRATCH/multiqc_data" "$SCRATCH/multiqc_plots" results/multiqc/broad_peak/
 """
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_multiqc"
-# optional = "any": skip toggles may remove any of the QC/consensus producers below;
-# the unconditional workflow_summary keeps the rule runnable while absent expand_inputs
-# entries are tolerated by the engine.
+# Hard (non-optional) rule: skip toggles remove QC/consensus producers, which are
+# wired through expand_inputs (absent entries are tolerated by the engine), and the
+# unconditional workflow_summary input is planned whenever !skip_multiqc, the same
+# gate as this rule. On oxo-flow >= 0.38 `optional = "any"` would skip it because
+# the planned outputs are not yet on disk at plan time.
 depends_on = [
     "report::multiqc_workflow_summary",
     "qc::fastqc",
@@ -336,7 +339,6 @@ conda = "envs/multiqc.yaml"
 name = "multiqc_narrow"
 description = "Aggregate QC into a MultiQC report (local nf-core/chipseq module, narrow_peak mode)"
 input = ["results/multiqc/workflow_summary_mqc.yaml"]
-optional = "any"
 output = [
     "results/multiqc/narrow_peak/multiqc_report.html",
     "results/multiqc/narrow_peak/multiqc_data",
@@ -364,7 +366,7 @@ done
 mv "$SCRATCH/multiqc_report.html" "$SCRATCH/multiqc_data" "$SCRATCH/multiqc_plots" results/multiqc/narrow_peak/
 """
 when = "!config.multi_antibody && config.narrow_peak && !config.skip_multiqc"
-# optional = "any" (see multiqc).
+# Hard (non-optional) rule; see multiqc.
 depends_on = [
     "report::multiqc_workflow_summary",
     "qc::fastqc",

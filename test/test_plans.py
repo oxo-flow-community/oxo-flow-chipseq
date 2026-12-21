@@ -46,6 +46,15 @@ def default_plan_contract():
               "report::multiqc_narrow", "consensus::annotate_boolean_peaks_narrow",
               "consensus::deseq2_qc"):
         H.assert_skips(p, r)
+    # oxo-flow 0.38 resolves `optional` against files on disk at plan time;
+    # none of the required rule-gated producers may be reported as optional-skipped.
+    assert p.get("optional_skipped") == [], p.get("optional_skipped")
+    assert p.get("missing_inputs") == [], p.get("missing_inputs")
+    for r in ("tracks::deeptools_plotfingerprint_S1_REP1",
+              "peaks::macs3_callpeak_S1_REP1", "peaks::frip_score_S1_REP1",
+              "peaks::multiqc_custom_peaks_S1_REP1",
+              "peaks::homer_annotatepeaks_S1_REP1"):
+        H.assert_runs(p, r)
     # single-library legacy FASTQ fallback is named and guarded by NLIBS == 1
     trim = H.run_rule(p, "qc::trimgalore_library_Lb_S1_REP1")["command"]
     assert "test/fixtures/raw/S1_REP1_R1.fastq.gz" in trim
@@ -169,15 +178,24 @@ def combined_skip_flags_plan():
 def narrow_and_multiantibody_plan():
     # narrow_peak switches the chain; skip flags keep report/aligner runnable
     p = _plan(["--arg", "narrow_peak=true"])
-    H.assert_runs(p, "peaks::macs3_callpeak_narrow_S1_REP1", "report::igv_narrow",
-                  "report::multiqc_narrow", "align::bwa_mem_library_Lb_S1_REP1")
+    H.assert_runs(p, "peaks::macs3_callpeak_narrow_S1_REP1",
+                  "peaks::frip_score_narrow_S1_REP1",
+                  "peaks::homer_annotatepeaks_narrow_S1_REP1",
+                  "peaks::multiqc_custom_peaks_narrow_S1_REP1",
+                  "report::igv_narrow", "report::multiqc_narrow",
+                  "align::bwa_mem_library_Lb_S1_REP1")
+    assert p.get("optional_skipped") == [], p.get("optional_skipped")
     for r in ("peaks::macs3_callpeak_S1_REP1", "report::igv", "report::multiqc"):
         assert_not_run(p, r)
 
     p = _plan(["--profile", "multi_antibody"])
     H.assert_runs(p, "consensus::macs3_consensus_multi_H3K4me3",
                   "consensus::macs3_consensus_multi_H3K27ac", "report::igv_multi",
-                  "report::multiqc_multi")
+                  "report::multiqc_multi", "peaks::macs3_callpeak_S1_REP1",
+                  "peaks::frip_score_S1_REP1",
+                  "peaks::homer_annotatepeaks_S1_REP1",
+                  "peaks::multiqc_custom_peaks_S1_REP1")
+    assert p.get("optional_skipped") == [], p.get("optional_skipped")
     for r in ("consensus::macs3_consensus", "report::igv", "report::multiqc"):
         assert_not_run(p, r)
     igv = H.run_rule(p, "report::igv_multi")["command"]
@@ -264,6 +282,45 @@ def save_macs_pileup_plan():
     assert narr["status"] == "run"
     assert "--bdg" in narr["command"] and "--SPMR" in narr["command"]
 
+
+
+@test
+def clean_tree_optional_semantics_mutation():
+    """Re-introducing `optional = true` on a planned-producer consumer must
+    make the clean-tree 0.38 plan skip it again; the fixed tree keeps it run."""
+    import shutil, tempfile
+    with tempfile.TemporaryDirectory(prefix="chip-optional-mut-") as tmp:
+        shadow = Path(tmp) / "wf"
+        shadow.mkdir()
+        for name in ("main.oxoflow",):
+            shutil.copy2(H.ROOT / name, shadow / name)
+        for name in ("assets", "envs", "profiles", "scripts", "test"):
+            (shadow / name).symlink_to(H.ROOT / name)
+        mods = shadow / "modules"
+        shutil.copytree(H.ROOT / "modules", mods)
+        peaks = mods / "peaks.oxoflow"
+        text = peaks.read_text(encoding="utf-8")
+        old_block = (
+            'output = [\n'
+            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak",\n'
+            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls",\n'
+            ']\n'
+        )
+        assert text.count(old_block) == 1
+        peaks.write_text(text.replace(old_block, old_block + "optional = true\n", 1), encoding="utf-8")
+        proc = H.subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+            cwd=shadow, capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        mut_plan = json.loads(proc.stdout)
+        mut_rules = H.rule_map(mut_plan)
+        assert mut_rules["peaks::macs3_callpeak_S1_REP1"]["status"] == "skip", mut_rules["peaks::macs3_callpeak_S1_REP1"]
+        assert any(x["rule"] == "peaks::macs3_callpeak_S1_REP1"
+                   for x in mut_plan.get("optional_skipped", [])), mut_plan.get("optional_skipped")
+        # fixed tree runs the same rule on the clean tree
+        fixed = _plan()
+        assert H.rule_map(fixed)["peaks::macs3_callpeak_S1_REP1"]["status"] == "run"
 
 
 @test
