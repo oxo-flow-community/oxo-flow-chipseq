@@ -30,6 +30,7 @@ fi
 
 echo "==> metadata_file sync guard ([workflow] vs [config])"
 python3 scripts/check_metadata_sync.py
+python3 scripts/check_metadata_sync.py --profile multi_antibody
 awk 'BEGIN{n=0} /^metadata_file = /{n++; if(n==2){sub(/samples\.tsv/,"drift.tsv")}} {print}' \
     main.oxoflow > "$TMPBASE/drift.oxoflow"
 if python3 scripts/check_metadata_sync.py "$TMPBASE/drift.oxoflow" \

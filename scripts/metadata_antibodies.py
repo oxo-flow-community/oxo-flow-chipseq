@@ -8,8 +8,9 @@ directories. This helper mirrors the engine's metadata loader:
     first column is the sample id and a header column named `antibody`
     holds the antibody value (column position is not fixed);
   - CSV (`.csv`): comma-delimited, same header rule;
-  - JSON (`.json`): list of objects, each with non-empty `sample` and an
-    `antibody` key;
+  - JSON (`.json`): strict UTF-8 without BOM, list of objects, each with
+    non-empty `sample` and an `antibody` key; null values anywhere are
+    rejected (matching the engine's JSON-to-TOML loader);
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
     empty lines and lines starting exactly with `#`;
@@ -107,10 +108,40 @@ def read_tsv_or_csv(path, kind):
     return sample_ids, values
 
 
+def reject_json_nulls(value, where):
+    if value is None:
+        raise ValueError(
+            "null value at %s (engine JSON->TOML conversion rejects null)" % where
+        )
+    if isinstance(value, dict):
+        for key, child in value.items():
+            reject_json_nulls(child, "%s.%s" % (where, key))
+    elif isinstance(value, list):
+        for item_idx, child in enumerate(value):
+            reject_json_nulls(child, "%s[%d]" % (where, item_idx))
+
+
+def reject_json_constant(name):
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
 def read_json(path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, ValueError) as exc:
+        raw = path.read_bytes()
+    except OSError as exc:
+        fail(f"cannot read JSON metadata_file {path}: {exc}")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail(
+            f"JSON metadata_file {path} starts with a UTF-8 BOM; engine "
+            "rejects BOM-prefixed JSON"
+        )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
+    try:
+        data = json.loads(text, parse_constant=reject_json_constant)
+    except ValueError as exc:
         fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
     if not isinstance(data, list):
         fail(f"{path} must be a JSON list of objects")
@@ -122,16 +153,19 @@ def read_json(path):
     for idx, row in enumerate(data, 1):
         if not isinstance(row, dict):
             fail(f"{path} row {idx} is not an object")
+        try:
+            reject_json_nulls(row, "row %d" % idx)
+        except ValueError as exc:
+            fail(f"{path}: {exc}")
         sample = row.get("sample")
         if not isinstance(sample, str) or not sample.strip():
             fail(f"{path} row {idx} has a missing or empty 'sample' key")
         sample_ids.append(sample.strip())
         if "antibody" in row:
             found_key = True
-        raw = row.get("antibody")
-        val = "" if raw is None else str(raw).strip()
-        if val:
-            values.append(val)
+            val = str(row.get("antibody")).strip()
+            if val:
+                values.append(val)
     check_duplicates(path, sample_ids)
     if not found_key:
         fail(f"{path} has no 'antibody' key in any metadata row")

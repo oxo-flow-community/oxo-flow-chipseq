@@ -13,23 +13,31 @@ column/key, and satisfy the engine's pair-coverage lookup:
 Metadata rows outside the pair_id/experiment/control domain of `[[pairs]]`
 are rejected (the engine emits META-011 for them). The table is required for
 every run, including `multi_antibody = false`: the engine fails planning on a
-missing/empty table or missing `antibody` column/key / JSON `sample` key, but
-only warns META-009/META-011 for missing/extra rows (and may drop a missing
-sample from multi-antibody grouping). This helper is the fail-closed preflight
-for paths, formats, and coverage. Run it before a run (and after editing
-either table or using a profile):
+missing table or missing `antibody` column/key / JSON `sample` key, while
+zero-row/empty tables carry no antibody column and are rejected fail-closed
+here; the engine only warns META-009/META-011 for missing/extra rows (and may
+drop a missing sample from multi-antibody grouping). This helper is the
+fail-closed preflight for paths, formats, coverage, and the effective
+`multi_antibody` toggle. Run it before a run (and after editing either table
+or using a profile):
 
-    python3 scripts/check_metadata_sync.py [main.oxoflow]
+    python3 scripts/check_metadata_sync.py [main.oxoflow] [--profile NAME|PATH]
 
 The default workflow is `<repo>/main.oxoflow`; an explicit relative argument
 is resolved against the current working directory. `metadata_file` values are
-resolved relative to the workflow file's directory. Table parsing mirrors the
-engine: extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
-tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), and
-tabular parsing ignores empty lines plus lines starting with `#`. Exit code 0 means the
-paths match, the table is readable and exposes antibody, pair coverage and
-extra-row checks pass, and `multi_antibody = true` has at least one non-empty
-antibody value; non-zero prints an actionable error.
+resolved relative to the workflow file's directory. `--profile NAME` mirrors
+the engine profile override for the `multi_antibody` toggle (`NAME` resolves
+as a path, `profiles/NAME.toml` beside the workflow, or `profiles/NAME.toml`
+under the current directory); without `--profile`, only the workflow file is
+read and profile overrides are not applied. Table parsing mirrors the engine:
+extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension = tab, `.csv`
+= comma, `.json` = JSON, other extensions unsupported), tabular parsing
+ignores empty lines plus lines starting with `#`, and JSON is strict UTF-8
+without BOM and rejects null values (matching the engine's JSON-to-TOML
+loader). Exit code 0 means the paths match, the table is readable and exposes
+antibody, pair coverage and extra-row checks pass, and the effective
+`multi_antibody = true` has at least one non-empty antibody value; non-zero
+prints an actionable error.
 """
 import csv
 import io
@@ -153,6 +161,11 @@ def workflow_pairs(text):
                     "ERROR: %s declares %s more than once" % (where, key)
                 )
             values[key] = found[0] if found else ""
+        if not values["experiment"]:
+            raise SystemExit(
+                "ERROR: %s must declare a non-empty experiment (engine parse "
+                "requires the field)" % where
+            )
         pairs.append({
             "pair_id": pair_id[0],
             "experiment": values["experiment"],
@@ -191,13 +204,174 @@ def metadata_paths(text):
     return out
 
 
-def workflow_path(argv):
-    if len(argv) <= 1:
+def parse_cli(argv):
+    workflow_arg = None
+    profile_arg = None
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--profile":
+            if i + 1 >= len(argv):
+                raise SystemExit("ERROR: --profile requires a name or path")
+            profile_arg = argv[i + 1]
+            i += 2
+        elif arg.startswith("--profile="):
+            profile_arg = arg.split("=", 1)[1]
+            if not profile_arg:
+                raise SystemExit("ERROR: --profile requires a name or path")
+            i += 1
+        elif arg.startswith("-"):
+            raise SystemExit("ERROR: unknown option: %s" % arg)
+        else:
+            if workflow_arg is not None:
+                raise SystemExit("ERROR: unexpected extra argument: %s" % arg)
+            workflow_arg = arg
+            i += 1
+    return workflow_arg, profile_arg
+
+
+def workflow_path(workflow_arg):
+    if workflow_arg is None:
         return (ROOT / "main.oxoflow").resolve()
-    path = Path(argv[1]).expanduser()
+    path = Path(workflow_arg).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
     return path.resolve()
+
+
+def resolve_profile(arg, workflow_file):
+    path = Path(arg).expanduser()
+    candidates = []
+    if path.is_absolute():
+        candidates.append(path)
+    else:
+        candidates.append(Path.cwd() / path)
+        candidates.append(workflow_file.parent / path)
+        if path.suffix == "":
+            candidates.append(Path.cwd() / "profiles" / (arg + ".toml"))
+            candidates.append(workflow_file.parent / "profiles" / (arg + ".toml"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise SystemExit(
+        "ERROR: profile file not found for --profile %s (tried %s)"
+        % (arg, ", ".join(str(c) for c in candidates))
+    )
+
+
+def profile_multi_antibody(profile_path):
+    try:
+        text = profile_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SystemExit(
+            "ERROR: cannot read profile file %s: %s" % (profile_path, exc)
+        )
+    for chunk in (block(text, "config"), text):
+        matched = re.search(
+            r"(?m)^[ \t]*multi_antibody[ \t]*=\s*(true|false)\b", chunk
+        )
+        if matched:
+            return matched.group(1) == "true"
+    return None
+
+
+def effective_multi_antibody(text, workflow_file, profile_arg):
+    if profile_arg:
+        profile_path = resolve_profile(profile_arg, workflow_file)
+        override = profile_multi_antibody(profile_path)
+        if override is not None:
+            return override
+    return workflow_multi_antibody(text)
+
+
+def reject_json_nulls(value, where):
+    if value is None:
+        raise ValueError(
+            "null value at %s (engine JSON->TOML conversion rejects null)" % where
+        )
+    if isinstance(value, dict):
+        for key, child in value.items():
+            reject_json_nulls(child, "%s.%s" % (where, key))
+    elif isinstance(value, list):
+        for idx, child in enumerate(value):
+            reject_json_nulls(child, "%s[%d]" % (where, idx))
+
+
+def reject_json_constant(name):
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
+def load_engine_parity_json(resolved):
+    try:
+        raw = resolved.read_bytes()
+    except OSError as exc:
+        raise SystemExit(
+            "ERROR: cannot read JSON metadata_file %s: %s" % (resolved, exc)
+        )
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise SystemExit(
+            "ERROR: JSON metadata_file %s starts with a UTF-8 BOM; engine "
+            "rejects BOM-prefixed JSON" % resolved
+        )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SystemExit(
+            "ERROR: cannot read/parse JSON metadata_file %s: %s" % (resolved, exc)
+        )
+    try:
+        return json.loads(text, parse_constant=reject_json_constant)
+    except ValueError as exc:
+        raise SystemExit(
+            "ERROR: cannot read/parse JSON metadata_file %s: %s" % (resolved, exc)
+        )
+
+
+def parse_json_metadata(resolved):
+    data = load_engine_parity_json(resolved)
+    if not isinstance(data, list):
+        raise SystemExit(
+            "ERROR: JSON metadata_file %s must be a list of objects" % resolved
+        )
+    if not data:
+        raise SystemExit(
+            "ERROR: JSON metadata_file %s is empty (expected a list of objects with `sample` and `antibody` keys)"
+            % resolved
+        )
+    sample_ids = []
+    antibody_values = []
+    has_antibody = False
+    for idx, row in enumerate(data, 1):
+        if not isinstance(row, dict):
+            raise SystemExit(
+                "ERROR: JSON metadata_file %s row %d is not an object"
+                % (resolved, idx)
+            )
+        try:
+            reject_json_nulls(row, "row %d" % idx)
+        except ValueError as exc:
+            raise SystemExit(
+                "ERROR: JSON metadata_file %s row %d has a %s"
+                % (resolved, idx, exc)
+            )
+        sample = row.get("sample")
+        if not isinstance(sample, str) or not sample.strip():
+            raise SystemExit(
+                "ERROR: JSON metadata_file %s row %d has a missing or empty `sample` key"
+                % (resolved, idx)
+            )
+        sample_ids.append(sample.strip())
+        if "antibody" in row:
+            has_antibody = True
+            value = row.get("antibody")
+            if str(value).strip():
+                antibody_values.append(str(value).strip())
+    check_duplicate_ids(resolved, sample_ids)
+    return {
+        "sample_ids": sample_ids,
+        "antibody_values": antibody_values,
+        "has_antibody": has_antibody,
+    }
 
 
 def metadata_format(path):
@@ -228,51 +402,6 @@ def check_duplicate_ids(resolved, sample_ids):
             "ERROR: metadata_file %s has duplicate sample id(s): %s"
             % (resolved, ", ".join(sorted(dups)))
         )
-
-
-def parse_json_metadata(resolved):
-    try:
-        data = json.loads(resolved.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise SystemExit(
-            "ERROR: cannot read/parse JSON metadata_file %s: %s" % (resolved, exc)
-        )
-    if not isinstance(data, list):
-        raise SystemExit(
-            "ERROR: JSON metadata_file %s must be a list of objects" % resolved
-        )
-    if not data:
-        raise SystemExit(
-            "ERROR: JSON metadata_file %s is empty (expected a list of objects with `sample` and `antibody` keys)"
-            % resolved
-        )
-    sample_ids = []
-    antibody_values = []
-    has_antibody = False
-    for idx, row in enumerate(data, 1):
-        if not isinstance(row, dict):
-            raise SystemExit(
-                "ERROR: JSON metadata_file %s row %d is not an object"
-                % (resolved, idx)
-            )
-        sample = row.get("sample")
-        if not isinstance(sample, str) or not sample.strip():
-            raise SystemExit(
-                "ERROR: JSON metadata_file %s row %d has a missing or empty `sample` key"
-                % (resolved, idx)
-            )
-        sample_ids.append(sample.strip())
-        if "antibody" in row:
-            has_antibody = True
-            value = row.get("antibody")
-            if value is not None and str(value).strip():
-                antibody_values.append(str(value).strip())
-    check_duplicate_ids(resolved, sample_ids)
-    return {
-        "sample_ids": sample_ids,
-        "antibody_values": antibody_values,
-        "has_antibody": has_antibody,
-    }
 
 
 def parse_tabular_metadata(resolved, kind):
@@ -370,7 +499,8 @@ def pair_coverage(pairs, actual_ids):
 
 
 def main():
-    path = workflow_path(sys.argv)
+    workflow_arg, profile_arg = parse_cli(sys.argv)
+    path = workflow_path(workflow_arg)
     if not path.is_file():
         raise SystemExit("ERROR: workflow file does not exist: %s" % path)
     try:
@@ -410,10 +540,11 @@ def main():
             "META-011 warnings)"
             % (resolved, "; ".join(uncovered), ", ".join(extra))
         )
-    if workflow_multi_antibody(text) and not table["antibody_values"]:
+    if effective_multi_antibody(text, path, profile_arg) and not table["antibody_values"]:
+        source = ("via --profile %s" % profile_arg) if profile_arg else "in [config]"
         raise SystemExit(
-            "ERROR: metadata_file %s has multi_antibody = true in [config] "
-            "but no non-empty antibody values" % resolved
+            "ERROR: metadata_file %s has no non-empty antibody values but "
+            "multi_antibody is enabled %s" % (resolved, source)
         )
     print(
         "OK: [workflow] and [config] metadata_file match (%s), expose antibody, "

@@ -11,16 +11,21 @@ description = "ChIP-seq peak calling, QC and differential analysis — oxo-flow 
 # Per-sample metadata table (the samplesheet analogue, upstream
 # samplesheet.csv): a metadata table (TSV/CSV with FIRST column sample id +
 # `antibody` column, or JSON list of objects with `sample`/`antibody` keys;
-# empty lines and lines starting with `#` are ignored) — see
+# TSV/CSV ignore empty lines and lines starting with `#`; JSON is strict
+# UTF-8 without BOM and rejects null values) — see
 # test/fixtures/samples.tsv. Required for EVERY run, including
-# multi_antibody = false: the engine fails planning on a missing/empty table
-# or missing `antibody` column/key (or JSON `sample` key), while missing/extra
+# multi_antibody = false: the engine fails planning on a missing table or
+# missing `antibody` column/key (or JSON `sample` key), while missing/extra
 # rows only warn META-009/META-011 (a missing row can silently drop that
-# sample from multi-antibody grouping). Run scripts/check_metadata_sync.py for
-# fail-closed pair coverage (pair_id row, or experiment+control rows when
-# pair_id is absent; extra ids outside those keys emit META-011). Values are
-# used for grouping only when multi_antibody = true. Keep this path identical
-# to the [config] metadata_file below.
+# sample from multi-antibody grouping); zero-row/empty tables carry no
+# antibody column and are rejected fail-closed by
+# scripts/check_metadata_sync.py. Run that helper for fail-closed pair
+# coverage (pair_id row, or experiment+control rows when pair_id is absent;
+# every [[pairs]] block requires pair_id and experiment; extra ids outside
+# those keys emit META-011) and pass --profile when the run uses a profile
+# that enables multi_antibody. Values are used for grouping only when
+# multi_antibody = true. Keep this path identical to the [config]
+# metadata_file below.
 metadata_file = "test/fixtures/samples.tsv"
 # Only consulted when a --profile is merged: "fill" (default) lets a
 # profile set keys the workflow does not declare; "override" REPLACES

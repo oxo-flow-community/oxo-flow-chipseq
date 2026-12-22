@@ -86,17 +86,20 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
 - sample metadata table (`metadata_file`) — **required for every run, even
   with `multi_antibody = false`**: a TSV/CSV with a header row whose first
   column is the sample id and which contains an `antibody` column, or a JSON
-  list of objects with `sample` and `antibody` keys. Rows are matched to each
+  list of objects with `sample` and `antibody` keys (JSON must be strict
+  UTF-8 without BOM and contain no null values, matching the engine's
+  JSON-to-TOML loader; TSV BOM is accepted). Rows are matched to each
   `[[pairs]]` entry: a pair is covered by its `pair_id` row, or by rows for
   its experiment and control samples when the `pair_id` row is absent (a
   pair without a control needs its experiment row); rows outside the
-  `pair_id`/`experiment`/`control` ids emit META-011. The engine fails
-  planning on a missing/empty table or missing `antibody` column/key (or
-  JSON `sample` key), but missing/extra sample rows are only warnings
-  (META-009/META-011) and a missing row can silently drop that sample from
-  multi-antibody grouping. `scripts/check_metadata_sync.py` is the
-  fail-closed preflight for path sync and coverage; declare the same path in
-  both `[workflow]` and `[config]` and run it before a run (see
+  `pair_id`/`experiment`/`control` ids emit META-011. A missing table or
+  missing `antibody` column/key (or JSON `sample` key) fails planning;
+  zero-row/empty tables carry no antibody column and are rejected fail-closed
+  by `scripts/check_metadata_sync.py`. Missing/extra sample rows are only
+  engine warnings (META-009/META-011) and a missing row can silently drop
+  that sample from multi-antibody grouping. `scripts/check_metadata_sync.py`
+  is the fail-closed preflight for path sync and coverage; declare the same
+  path in both `[workflow]` and `[config]` and run it before a run (see
   [Run on your own data](#run-on-your-own-data))
 
 **Compute** — the largest rules (`bwa_mem`, `bowtie2_align`, `star_align`,
@@ -195,18 +198,20 @@ IP1	H3K4me3
 CTRL1	""
 ```
 
-`pair_ids` must match the `[[pairs]]` entries; `ip_ids` lists experiment
-samples that have a control (control-only rows stay in `pair_ids`/`[[pairs]]`
-but are pruned from the peak-calling DAG). `metadata_file` is required even
-for this single-antibody cohort and for every run: rows cover each
-`[[pairs]]` entry by its `pair_id` row, or by its experiment and control rows
-when the `pair_id` row is absent, and expose an `antibody` column/key (blank
-for controls). The engine fails planning on a missing/empty table or missing
-`antibody` column/key, but missing/extra sample rows only warn
-(META-009/META-011) and can drop a sample from multi-antibody grouping; keep
-both `metadata_file` paths identical and run
-`python3 scripts/check_metadata_sync.py` before the plan for fail-closed
-coverage. Annotation and reference keys for
+`pair_ids` must match the `[[pairs]]` entries (each `[[pairs]]` block
+requires a non-empty `pair_id` and `experiment`; `control` is optional);
+`ip_ids` lists experiment samples that have a control (control-only rows stay
+in `pair_ids`/`[[pairs]]` but are pruned from the peak-calling DAG).
+`metadata_file` is required even for this single-antibody cohort and for
+every run: rows cover each `[[pairs]]` entry by its `pair_id` row, or by its
+experiment and control rows when the `pair_id` row is absent, and expose an
+`antibody` column/key (blank for controls). A missing table or missing
+`antibody` column/key fails planning; missing/extra sample rows only warn
+(META-009/META-011) and can drop a sample from multi-antibody grouping
+(zero-row/empty tables carry no antibody column and are rejected fail-closed
+by `scripts/check_metadata_sync.py`). Keep both `metadata_file` paths
+identical and run `python3 scripts/check_metadata_sync.py` before the plan
+for fail-closed coverage. Annotation and reference keys for
 the default `aligner = "bwa"` are `fasta`, `fai`, `gtf`, `gene_bed`,
 `chrom_sizes`, `blacklist` and `bwa_index` (`fai` is a hard input of the
 default-path Picard rules, not just the STAR index builder; derive it with
@@ -298,7 +303,7 @@ the multi-antibody section for cohort edits.
 | `blacklist` | "test/fixtures/references/blacklist.bed" | path; BED; interpreted per `blacklist_mode` (true blacklist for `exclude`, include-regions for `include`) |
 | `bwa_index` | "test/fixtures/references/bwa_index" | directory; BWA index files (*.amb, *.ann, *.bwt, *.pac, *.sa); `bwa_mem` locates the index via `find` |
 | `raw_dir` | "test/fixtures/raw" | directory; reads at `<raw_dir>/{pair_id}.{library}_R{1,2}.fastq.gz` (legacy `{pair_id}_R{1,2}.fastq.gz` only with one library) |
-| `metadata_file` | "test/fixtures/samples.tsv" | path; **declared in BOTH `[workflow]` and `[config]`** — required for every run, including `multi_antibody=false`: `[workflow]` drives the engine's `{meta.antibody}` binding and `[config]` is passed to IGV shell rules; keep values identical (checked by `scripts/check_metadata_sync.py`; do not override only via `--arg`). The table (TSV/CSV with first-column sample ids + `antibody` column, or JSON list of objects with `sample`/`antibody` keys; extension dispatch is case-sensitive, and TSV/CSV ignore empty lines and lines starting with `#`) must cover each `[[pairs]]` entry (its `pair_id` row, or its experiment + control rows when `pair_id` is absent) with no ids outside the `pair_id`/`experiment`/`control` domain. The engine warns META-009/META-011 on missing/extra rows (missing rows can drop samples from multi-antibody grouping) and fails planning on a missing/empty table or missing antibody/sample keys; `scripts/check_metadata_sync.py` fails closed on coverage |
+| `metadata_file` | "test/fixtures/samples.tsv" | path; **declared in BOTH `[workflow]` and `[config]`** — required for every run, including `multi_antibody=false`: `[workflow]` drives the engine's `{meta.antibody}` binding and `[config]` is passed to IGV shell rules; keep values identical (checked by `scripts/check_metadata_sync.py`; do not override only via `--arg`). The table (TSV/CSV with first-column sample ids + `antibody` column, or JSON list of objects with `sample`/`antibody` keys; extension dispatch is case-sensitive, TSV/CSV ignore empty lines and lines starting with `#`, JSON is strict UTF-8 without BOM and rejects null values) must cover each `[[pairs]]` entry (its `pair_id` row, or its experiment + control rows when `pair_id` is absent; a row for an id present only in `pair_ids` is extra/META-011) with no ids outside the `pair_id`/`experiment`/`control` domain. The engine warns META-009/META-011 on missing/extra rows (missing rows can drop samples from multi-antibody grouping) and rejects a missing table or missing antibody/sample keys; zero-row/empty tables carry no antibody column and `scripts/check_metadata_sync.py` rejects them fail-closed, along with coverage errors |
 | `bowtie2_index` | (empty) | directory; Bowtie2 index (required for `aligner="bowtie2"`) |
 | `chromap_index` | (empty) | path; Chromap index file (required for `aligner="chromap"`, upstream default `genome.index`) |
 | `star_index` | (empty) | directory; STAR index (or `make_star_index=true` + `star_index="results/star/index"`) |
@@ -403,7 +408,8 @@ ported are listed with reasons.
 | PICARD_COLLECTMULTIPLEMETRICS | `picard_collectmultiplemetrics` | picard 3.2.0 | identical flags (`-Xmx` heap, `--VALIDATION_STRINGENCY LENIENT`, reference); `--TMP_DIR "$SCRATCH"` and `--OUTPUT "$SCRATCH/..."` keep all intermediates in per-rule scratch; validates all 10 expected files then moves explicit names (no cwd `mv *.CollectMultipleMetrics.*`) |
 | PHANTOM_PEAK_QUALTOOLS | `phantompeakqualtools` | phantompeakqualtools 1.2.2 (bioconda dependency closure; r-base not separately pinned) | identical R invocation (`Rscript --max-ppsize=500000 -e "library(caTools); source(..)" -c= -savp= -savd= -out= -p=threads`); `RUN_SPP=$(command -v run_spp.R)` (explicit missing-tool check), `export TMPDIR="$SCRATCH"`, outputs written/validated in scratch then moved |
 | MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS | `multiqc_custom_phantompeakqualtools` | r-base 3.5.1 (upstream local conda 4.3.3) | identical (cross.correlation RData table, `$9`/`$10` NSC/RSC awk, header concat); intermediate TSVs/header copy live in per-rule scratch and are validated before moving |
-| BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.30.0 | identical (`-bg -scale 1e6/mapped -pc`, sort, scale-factor file) with `set -euo pipefail`; empty/missing `SCALE_FACTOR` and empty bedGraph/scale-factor outputs are rejected; sort scratch is per-rule || UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 445 | identical; strict shell, scratch-isolated and non-empty validated |
+| BEDTOOLS_GENOMECOV | `bedtools_genomecov` | bedtools 2.30.0 | identical (`-bg -scale 1e6/mapped -pc`, sort, scale-factor file) with `set -euo pipefail`; empty/missing `SCALE_FACTOR` and empty bedGraph/scale-factor outputs are rejected; sort scratch is per-rule |
+| UCSC_BEDGRAPHTOBIGWIG | `ucsc_bedgraphtobigwig` | ucsc-bedgraphtobigwig 445 | identical; strict shell, scratch-isolated and non-empty validated |
 | DEEPTOOLS_COMPUTEMATRIX (scale-regions) | `deeptools_computematrix` | deeptools 3.5.5, numpy 1.26.4 | identical (regionBodyLength 1000, ±3000, `--missingDataAsZero --skipZeros --smartLabels`); strict shell, per-rule scratch, non-empty validated |
 | DEEPTOOLS_PLOTPROFILE / DEEPTOOLS_PLOTHEATMAP | `deeptools_plotprofile` / `deeptools_plotheatmap` | deeptools 3.5.5, numpy 1.26.4 | identical; strict shells, per-rule scratch, non-empty validated |
 | DEEPTOOLS_PLOTFINGERPRINT | `deeptools_plotfingerprint` | deeptools 3.5.5, numpy 1.26.4 | identical (`--skipZeros --numberOfSamples 500000 --labels ip control`, paired bamfiles); control-only samples skipped like upstream; strict shell, per-rule scratch, all three outputs validated |
@@ -653,28 +659,37 @@ column. The port replicates that with the engine's metadata binding:
 - `[workflow] metadata_file` — metadata table (TSV/CSV with a header row
   whose first column is the sample id and which contains an `antibody`
   column, or a JSON list of objects with `sample` and `antibody` keys;
-  column position is not fixed). Rows match `pair_ids`/the `[[pairs]]`
-  `pair_id`/`experiment`/`control` values, and samples without an antibody
-  (controls) are excluded from the multi-antibody groups. The same table is
-  required for every run, including `multi_antibody = false`. The shipped
+  column position is not fixed). Rows match the `[[pairs]]`
+  `pair_id`/`experiment`/`control` values (a row for an id present only in
+  `pair_ids` is extra/META-011; keep `pair_ids` in sync with `[[pairs]]`
+  separately), and samples without an antibody (controls) are excluded from
+  the multi-antibody groups. The same table is required for every run,
+  including `multi_antibody = false`. The shipped
   `test/fixtures/samples.tsv` carries two antibody replicate sets
   (S1* = H3K4me3, S2* = H3K27ac) with their controls (C1*/C2*). TSV is used
   by the fixtures and recommended; the engine binding and helpers also accept
   CSV and JSON metadata files (extension dispatch is case-sensitive; TSV/CSV
-  ignore empty lines and lines starting with `#`; JSON is a list of objects
-  with `sample`/`antibody` keys). The engine fails planning on a
-  missing/empty table or missing `antibody` column/key or JSON `sample` key,
-  but **missing/extra sample rows only warn** (META-009/META-011) and the
-  engine may silently drop a missing replicate from multi-antibody grouping.
-  Run `scripts/check_metadata_sync.py` as the fail-closed preflight for path
-  sync and exact pair coverage; the IGV helper fails closed on
+  ignore empty lines and lines starting with `#` and accept a UTF-8 BOM; JSON
+  is a list of objects with `sample`/`antibody` keys, strict UTF-8 without
+  BOM, and rejects null values anywhere, matching the engine's JSON-to-TOML
+  loader). A missing table or missing `antibody` column/key or JSON `sample`
+  key fails planning; zero-row/empty tables carry no antibody column (the
+  helper rejects them fail-closed; engine validation varies with profile
+  resolution). **Missing/extra sample rows only warn** (META-009/META-011)
+  and the engine may silently drop a missing replicate from multi-antibody
+  grouping. Run `scripts/check_metadata_sync.py` as the fail-closed preflight
+  for path sync and exact pair coverage; the IGV helper fails closed on
   malformed/unreadable tables (bad format, missing/duplicate/empty sample
   ids, missing antibody data), and the IGV scan fails on missing/unexpected
   consensus antibodies, but neither detects a missing replicate row within
-  an existing antibody by itself. With `multi_antibody = true`,
-  `check_metadata_sync.py` also requires at least one non-empty antibody
-  value (an all-empty table produces no consensus groups; the engine itself
-  accepts it with a warning-free plan).
+  an existing antibody by itself. With `multi_antibody = true` (in the
+  workflow file, or via `--profile NAME`), `check_metadata_sync.py` also
+  requires at least one non-empty antibody value (an all-empty table produces
+  no consensus groups; the engine itself accepts it with a warning-free
+  plan). Without `--profile`, the helper reads only the workflow file and
+  does not apply profile overrides (use `--profile multi_antibody` before
+  the profile plan; `metadata_antibodies.py` is the runtime empty-antibody
+  check).
 - `config.multi_antibody = true` — runs `macs3_consensus_multi`,
   `homer_annotate_consensus_multi`, `annotate_boolean_peaks_multi`,
   `subread_featurecounts_multi` and `deseq2_qc_multi` once per distinct
@@ -695,14 +710,15 @@ and replaces the four-sample fixture lists with the full eight-sample set
 oxo-flow run main.oxoflow --profile multi_antibody
 ```
 
-For your own data, keep `metadata_file`'s sample ids aligned with
-`pair_ids` and every `pair_id`/`experiment`/`control` value in `[[pairs]]`,
-set `multi_antibody = true` (plus your full `pair_ids` / `ip_ids` lists),
-and declare additional antibody pairs with `when = "config.multi_antibody"`
-so they only fan out in multi mode. With `multi_antibody = true` the multi
-rules still run once per antibody group even if the table defines only one
-group; the single-antibody `config.antibody` path is selected by
-`multi_antibody = false` (the metadata table remains required).
+For your own data, keep `metadata_file`'s sample ids aligned with the
+`[[pairs]]` `pair_id`/`experiment`/`control` values (and keep `pair_ids` in
+sync with `[[pairs]]` separately), set `multi_antibody = true` (plus your
+full `pair_ids` / `ip_ids` lists), and declare additional antibody pairs with
+`when = "config.multi_antibody"` so they only fan out in multi mode. With
+`multi_antibody = true` the multi rules still run once per antibody group
+even if the table defines only one group; the single-antibody
+`config.antibody` path is selected by `multi_antibody = false` (the metadata
+table remains required).
 
 Multi-antibody mode uses the oxo-flow `input_groups` grouping, the
 `metadata_file` binding and pair-level `when` (introduced in oxo-flow 0.17;
@@ -724,12 +740,13 @@ metadata_file = "test/fixtures/samples.tsv"
 `multiple_groups = true`; `profile_mode = "override"` in `[workflow]` is
 required because the engine's default `fill` mode cannot replace keys the
 workflow already declares. For your own cohort, edit both `metadata_file`
-lines together (and keep the first column matching `[[pairs]]` `pair_id`),
-update `pair_ids`/`ip_ids`, declare additional antibody pairs with
-`when = "config.multi_antibody"`, and run the sync check before the plan:
+lines together (and keep the sample ids aligned with the `[[pairs]]`
+`pair_id`/`experiment`/`control` values), update `pair_ids`/`ip_ids`, declare
+additional antibody pairs with `when = "config.multi_antibody"`, and run the
+sync check with the same profile before the plan:
 
 ```bash
-python3 scripts/check_metadata_sync.py
+python3 scripts/check_metadata_sync.py --profile multi_antibody
 oxo-flow dry-run main.oxoflow --profile multi_antibody
 oxo-flow run main.oxoflow --profile multi_antibody
 ```
@@ -770,7 +787,10 @@ Workflow Summary, `skip_qc` is documented as the FastQC-only alias of
 module comments contain no internal runtime history. The metadata sync tests
 also cover sample-row coverage, TSV/CSV delimiter agreement with
 `metadata_antibodies.py`, invalid-UTF-8 errors, single-quoted TOML, JSON
-list/sample-key shapes, and drift fail-closed behavior.
+list/sample-key shapes, strict JSON BOM/null engine parity, the
+`--profile multi_antibody` preflight and engine profile plan behavior, missing
+`[[pairs]]` experiment rejection, drift fail-closed behavior, and Markdown
+table structure in this README.
 `test/test_deseq2_r.py` executes `scripts/deseq2_qc.r` with real `Rscript`
 against in-repo R package stubs to exercise VST success, the low-variance
 fallback and degenerate-distance heatmap breaks. The Python tests use the
