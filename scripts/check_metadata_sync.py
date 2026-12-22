@@ -28,27 +28,44 @@ is resolved against the current working directory. `metadata_file` values are
 resolved relative to the workflow file's directory. `--profile NAME` mirrors
 the engine profile loader: NAME is a bare profile name resolved only at
 `<workflow_dir>/profiles/NAME.toml` (preferred) or `NAME.oxoflow`; path/cwd
-forms are rejected. Profiles and workflows are parsed with strict TOML
-(stdlib `tomllib` on Python >= 3.11, or the vendored CPython 3.12 `tomllib`
-package in `scripts/_tomllib` on older Python), accepting a leading UTF-8 BOM
-and quoted/dotted keys like the engine and rejecting duplicate keys and
-invalid TOML. Workflow `[workflow] profile_mode` is honored (`fill`
-keeps workflow-declared keys and lets the profile fill only undeclared keys;
-`override` applies profile values, falling back to the workflow value when
-the profile omits the key). Without `--profile`, only the workflow file is
-read and profile overrides are not applied. Table parsing mirrors the engine:
-extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension = tab, `.csv`
-= comma, `.json` = JSON, other extensions unsupported), tabular parsing
-ignores empty lines plus lines starting with `#`, and JSON is strict UTF-8
-without BOM, rejects null values, duplicate keys, and lone UTF-16 surrogates
-(matching the engine's JSON-to-TOML loader). Exit code 0 means the paths
-match, the table is readable and exposes antibody, pair coverage and
-extra-row checks pass, and the effective `multi_antibody = true` has at least
-one non-empty antibody value; non-zero prints an actionable error.
+forms are rejected. This helper is a conservative, fail-closed preflight;
+the engine is the canonical validator for workflow/profile TOML and metadata
+JSON. Profiles and workflows are parsed with a TOML 1.0 parser (stdlib
+`tomllib` on Python >= 3.11, or the vendored CPython 3.12 `tomllib` package
+in `scripts/_tomllib` on older Python): a leading UTF-8 BOM, quoted keys,
+and dotted keys are accepted; duplicate keys, invalid TOML, integers outside
+signed 64-bit range, non-finite floats (including `1e400` overflow), and
+container nesting deeper than 64 levels are rejected cleanly (including
+`RecursionError`). Because `tomllib` implements TOML 1.0, the helper is
+deliberately stricter than the engine and rejects engine-valid TOML
+1.1/permissive forms such as inline-table trailing commas or newlines,
+`\\e`/`\\x` escapes, optional seconds, leap seconds, and year `0000`; use the
+engine for canonical validation and acceptance. Workflow `[workflow]
+profile_mode` is honored (`fill` keeps workflow-declared keys and lets the
+profile fill only undeclared keys; `override` applies profile values,
+falling back to the workflow value when the profile omits the key). Without
+`--profile`, only the workflow file is read and profile overrides are not
+applied. Extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
+tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), tabular
+parsing ignores empty lines plus lines starting with `#`, and JSON is strict
+UTF-8 without BOM. JSON parsing rejects null values, duplicate keys,
+non-standard constants, lone UTF-16 surrogates, non-finite numbers, integers
+outside signed 64-bit range, and nesting deeper than 64 levels (catching
+`RecursionError` cleanly); JSON `antibody` values must be strings, booleans
+(formatted lowercase `true`/`false` like the engine), or signed 64-bit
+integers; JSON floating-point numbers, arrays, and objects are rejected
+conservatively (the engine accepts float antibodies and is canonical for
+their formatting). These
+conservative limits can reject some engine-accepted edge forms; the engine
+remains canonical. Exit code 0 means the paths match, the table is readable
+and exposes antibody, pair coverage and extra-row checks pass, and the
+effective `multi_antibody = true` has at least one non-empty antibody value;
+non-zero prints an actionable error.
 """
 import csv
 import io
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -59,6 +76,67 @@ else:
     import _tomllib as _tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
+
+TOML_INT_MIN = -(1 << 63)
+TOML_INT_MAX = (1 << 63) - 1
+MAX_TOML_DEPTH = 64
+MAX_JSON_DEPTH = 64
+JSON_INT_MIN = TOML_INT_MIN
+JSON_INT_MAX = TOML_INT_MAX
+
+
+def _path_key(loc, key):
+    if isinstance(key, str) and key and all(
+        ch.isalnum() or ch in "_-" for ch in key
+    ):
+        return "%s.%s" % (loc, key)
+    return "%s[%r]" % (loc, key)
+
+
+def validate_toml_document(data, label):
+    """Enforce conservative fail-closed limits below the engine's bounds."""
+    stack = [(data, 0, "$")]
+    while stack:
+        value, depth, where = stack.pop()
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            if value < TOML_INT_MIN or value > TOML_INT_MAX:
+                raise SystemExit(
+                    "ERROR: failed to parse %s: TOML integer at %s is outside "
+                    "signed 64-bit range (helper conservative limit; engine is "
+                    "canonical)" % (label, where)
+                )
+            continue
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise SystemExit(
+                    "ERROR: failed to parse %s: non-finite TOML float at %s "
+                    "(overflow, inf, or nan rejected by helper; engine is "
+                    "canonical)" % (label, where)
+                )
+            continue
+        if isinstance(value, dict):
+            if depth > MAX_TOML_DEPTH:
+                raise SystemExit(
+                    "ERROR: failed to parse %s: TOML nesting exceeds helper "
+                    "limit %d at %s (conservative TOML 1.0 subset; engine is "
+                    "canonical)" % (label, MAX_TOML_DEPTH, where)
+                )
+            for key, child in value.items():
+                stack.append((child, depth + 1, _path_key(where, key)))
+            continue
+        if isinstance(value, list):
+            if depth > MAX_TOML_DEPTH:
+                raise SystemExit(
+                    "ERROR: failed to parse %s: TOML nesting exceeds helper "
+                    "limit %d at %s (conservative TOML 1.0 subset; engine is "
+                    "canonical)" % (label, MAX_TOML_DEPTH, where)
+                )
+            for idx, child in enumerate(value):
+                stack.append((child, depth + 1, "%s[%d]" % (where, idx)))
+            continue
+        # Strings, dates, times and datetimes are accepted as parsed.
 
 
 def load_toml_file(path, label):
@@ -73,12 +151,28 @@ def load_toml_file(path, label):
     except UnicodeDecodeError as exc:
         raise SystemExit("ERROR: cannot read %s %s: %s" % (label, path, exc))
     try:
-        return _tomllib.loads(text)
+        data = _tomllib.loads(text)
     except _tomllib.TOMLDecodeError as exc:
         raise SystemExit(
-            "ERROR: failed to parse %s %s: TOML parse error: %s"
-            % (label, path, exc)
+            "ERROR: failed to parse %s %s: TOML parse error: %s (helper uses "
+            "a conservative TOML 1.0 subset; engine is canonical and may "
+            "accept additional syntax)" % (label, path, exc)
         )
+    except RecursionError:
+        raise SystemExit(
+            "ERROR: failed to parse %s %s: TOML nesting exceeds helper limit "
+            "%d or parser recursion limit (conservative TOML 1.0 subset; "
+            "engine is canonical)" % (label, path, MAX_TOML_DEPTH)
+        )
+    try:
+        validate_toml_document(data, label)
+    except RecursionError:
+        raise SystemExit(
+            "ERROR: failed to parse %s %s: TOML traversal exceeded recursion "
+            "limit (helper conservative limit %d; engine is canonical)"
+            % (label, path, MAX_TOML_DEPTH)
+        )
+    return data
 
 
 def load_workflow(path):
@@ -322,31 +416,92 @@ def check_duplicate_ids(resolved, sample_ids):
         )
 
 
-def reject_json_nulls(value, where):
-    if value is None:
-        raise ValueError(
-            "null value at %s (engine JSON->TOML conversion rejects null)" % where
-        )
-    if isinstance(value, dict):
-        for key, child in value.items():
-            reject_json_nulls(child, "%s.%s" % (where, key))
-    elif isinstance(value, list):
-        for idx, child in enumerate(value):
-            reject_json_nulls(child, "%s[%d]" % (where, idx))
+def validate_json_document(value, where="metadata"):
+    """Iterative conservative validation: depth, nulls, types, surrogates."""
+    stack = [(value, 1, where)]
+    while stack:
+        item, depth, loc = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(
+                "JSON nesting exceeds helper limit %d at %s (conservative "
+                "fail-closed limit; engine is canonical)"
+                % (MAX_JSON_DEPTH, loc)
+            )
+        if item is None:
+            raise ValueError(
+                "null value at %s (engine JSON->TOML conversion rejects null)"
+                % loc
+            )
+        if isinstance(item, str):
+            for ch in item:
+                if 0xD800 <= ord(ch) <= 0xDFFF:
+                    raise ValueError("lone UTF-16 surrogate at %s" % loc)
+            continue
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if item < JSON_INT_MIN or item > JSON_INT_MAX:
+                raise ValueError(
+                    "JSON integer at %s is outside signed 64-bit range "
+                    "(helper conservative limit; engine is canonical)" % loc
+                )
+            continue
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError(
+                    "non-finite JSON number at %s (engine rejects number out "
+                    "of range; helper conservative limit)" % loc
+                )
+            continue
+        if isinstance(item, dict):
+            for key, child in item.items():
+                for ch in key:
+                    if 0xD800 <= ord(ch) <= 0xDFFF:
+                        raise ValueError(
+                            "lone UTF-16 surrogate at %s key" % loc
+                        )
+                stack.append((child, depth + 1, _path_key(loc, key)))
+            continue
+        if isinstance(item, list):
+            for idx, child in enumerate(item):
+                stack.append((child, depth + 1, "%s[%d]" % (loc, idx)))
+            continue
+        raise ValueError("unsupported JSON value at %s" % loc)
 
 
-def reject_json_surrogates(value, where):
+def json_antibody_text(value, where):
+    """Convert a supported JSON antibody scalar; reject floats/containers."""
     if isinstance(value, str):
-        for ch in value:
-            if 0xD800 <= ord(ch) <= 0xDFFF:
-                raise ValueError("lone UTF-16 surrogate at %s" % where)
+        text = value.strip()
+        return text or None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        if value < JSON_INT_MIN or value > JSON_INT_MAX:
+            raise ValueError(
+                "`antibody` integer at %s is outside signed 64-bit range "
+                "(helper conservative limit; engine is canonical)" % where
+            )
+        return str(value)
+    if isinstance(value, float):
+        raise ValueError(
+            "`antibody` at %s is a JSON floating-point number; the "
+            "conservative helper accepts only strings, booleans, or signed "
+            "64-bit integers (use a JSON string to pin a float-like label; "
+            "engine is canonical for float formatting)" % where
+        )
+    if isinstance(value, list):
+        kind = "array"
     elif isinstance(value, dict):
-        for key, child in value.items():
-            reject_json_surrogates(key, "%s key" % where)
-            reject_json_surrogates(child, "%s.%s" % (where, key))
-    elif isinstance(value, list):
-        for idx, child in enumerate(value):
-            reject_json_surrogates(child, "%s[%d]" % (where, idx))
+        kind = "object"
+    else:
+        kind = type(value).__name__
+    raise ValueError(
+        "`antibody` at %s must be a string, boolean, or signed 64-bit "
+        "integer (got JSON %s; helper rejects this type conservatively, and "
+        "the engine rejects arrays/objects in multi-antibody planning)"
+        % (where, kind)
+    )
 
 
 def reject_json_constant(name):
@@ -363,7 +518,7 @@ def reject_duplicate_json_keys(pairs):
     return result
 
 
-def load_engine_parity_json(resolved):
+def load_json_metadata(resolved):
     try:
         raw = resolved.read_bytes()
     except OSError as exc:
@@ -387,16 +542,34 @@ def load_engine_parity_json(resolved):
             parse_constant=reject_json_constant,
             object_pairs_hook=reject_duplicate_json_keys,
         )
-        reject_json_surrogates(data, "metadata")
-        return data
     except ValueError as exc:
         raise SystemExit(
             "ERROR: cannot read/parse JSON metadata_file %s: %s" % (resolved, exc)
         )
+    except RecursionError:
+        raise SystemExit(
+            "ERROR: cannot read/parse JSON metadata_file %s: JSON nesting "
+            "exceeds helper limit %d or parser recursion limit (conservative "
+            "fail-closed limit; engine is canonical)"
+            % (resolved, MAX_JSON_DEPTH)
+        )
+    try:
+        validate_json_document(data, "metadata")
+    except ValueError as exc:
+        raise SystemExit(
+            "ERROR: cannot read/parse JSON metadata_file %s: %s" % (resolved, exc)
+        )
+    except RecursionError:
+        raise SystemExit(
+            "ERROR: cannot read/parse JSON metadata_file %s: JSON traversal "
+            "exceeded recursion limit (helper conservative limit %d; engine "
+            "is canonical)" % (resolved, MAX_JSON_DEPTH)
+        )
+    return data
 
 
 def parse_json_metadata(resolved):
-    data = load_engine_parity_json(resolved)
+    data = load_json_metadata(resolved)
     if not isinstance(data, list):
         raise SystemExit(
             "ERROR: JSON metadata_file %s must be a list of objects" % resolved
@@ -415,13 +588,6 @@ def parse_json_metadata(resolved):
                 "ERROR: JSON metadata_file %s row %d is not an object"
                 % (resolved, idx)
             )
-        try:
-            reject_json_nulls(row, "row %d" % idx)
-        except ValueError as exc:
-            raise SystemExit(
-                "ERROR: JSON metadata_file %s row %d has a %s"
-                % (resolved, idx, exc)
-            )
         sample = row.get("sample")
         if not isinstance(sample, str) or not sample.strip():
             raise SystemExit(
@@ -431,9 +597,15 @@ def parse_json_metadata(resolved):
         sample_ids.append(sample.strip())
         if "antibody" in row:
             has_antibody = True
-            value = row.get("antibody")
-            if str(value).strip():
-                antibody_values.append(str(value).strip())
+            try:
+                value = json_antibody_text(row.get("antibody"), "row %d" % idx)
+            except ValueError as exc:
+                raise SystemExit(
+                    "ERROR: JSON metadata_file %s row %d has invalid %s"
+                    % (resolved, idx, exc)
+                )
+            if value:
+                antibody_values.append(value)
     check_duplicate_ids(resolved, sample_ids)
     return {
         "sample_ids": sample_ids,

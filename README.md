@@ -87,9 +87,14 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   with `multi_antibody = false`**: a TSV/CSV with a header row whose first
   column is the sample id and which contains an `antibody` column, or a JSON
   list of objects with `sample` and `antibody` keys (JSON must be strict
-  UTF-8 without BOM, contain no null values or non-standard constants, and
-  have no duplicate keys or lone UTF-16 surrogates, matching the engine's
-  strict JSON-to-TOML loader; TSV BOM is accepted). Rows are
+  UTF-8 without BOM; helper validation is a conservative fail-closed subset
+  of the engine loader, rejecting nulls, duplicate keys, non-standard
+  constants, lone UTF-16 surrogates, non-finite numbers, integers outside
+  signed 64-bit range, nesting deeper than 64 levels, and non-scalar or
+  floating-point `antibody` values (arrays/objects/floats; engine
+  multi-antibody planning also rejects arrays/objects); booleans format
+  lowercase `true`/`false` and integers as decimal text, while the engine
+  is canonical for float antibodies; TSV BOM is accepted). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
   or by rows for its experiment and control samples when the `pair_id` row
   is absent (a pair without a control needs its experiment row); rows outside
@@ -121,9 +126,13 @@ time with `conda env create -n <yaml-name>-<sha256(envs/<spec>)[:8]> -f
 envs/<spec>`.
 
 **Helper scripts** — `scripts/check_metadata_sync.py` and the IGV/MultiQC
-helpers need Python >= 3.8; strict TOML parsing uses stdlib `tomllib` on
-Python >= 3.11 or the vendored CPython 3.12 `tomllib` package in
-`scripts/_tomllib` on older Python (no third-party install).
+helpers need Python >= 3.8; workflow/profile preflight parses a conservative
+TOML 1.0 subset using stdlib `tomllib` on Python >= 3.11 or the vendored
+CPython 3.12 `tomllib` package in `scripts/_tomllib` on older Python (no
+third-party install). The helper intentionally enforces fail-closed limits
+below the engine's (signed 64-bit integers, finite floats, nesting depth 64,
+caught `RecursionError`) and rejects TOML 1.1/permissive forms the engine may
+accept; the engine is the canonical validator.
 
 ## Usage
 
@@ -680,12 +689,20 @@ column. The port replicates that with the engine's metadata binding:
   CSV and JSON metadata files (extension dispatch is case-sensitive; TSV/CSV
   ignore empty lines and lines starting with `#` and accept a UTF-8 BOM; JSON
   is a list of objects with `sample`/`antibody` keys, strict UTF-8 without
-  BOM, and rejects null values, duplicate keys, non-standard constants, and
-  lone UTF-16 surrogates anywhere, matching the engine's strict JSON-to-TOML
-  loader). A missing table or missing `antibody` column/key or
-  JSON `sample` key fails planning; zero-row/empty tables define no antibody
-  metadata row, so the engine rejects them at metadata-column validation and
-  the helper rejects them fail-closed. **Missing/extra sample rows only warn**
+  BOM; helper JSON parsing is a conservative fail-closed subset of the
+  engine loader, not a complete replacement: it rejects null values,
+  duplicate keys, non-standard constants, lone UTF-16 surrogates, non-finite
+  numbers, integers outside signed 64-bit range, nesting deeper than 64
+  levels, and non-scalar or floating-point `antibody` values (arrays/objects
+  including `[]`, and JSON floats; engine multi-antibody planning also
+  rejects arrays/objects, while the engine accepts float antibodies and is
+  canonical for their formatting). `antibody` scalars accept strings,
+  booleans formatted lowercase `true`/`false`, and signed 64-bit integers
+  formatted as decimal text. The engine is canonical and may accept some
+  edge forms the helper conservatively rejects. A missing table or missing
+  `antibody` column/key or JSON `sample` key fails planning; zero-row/empty
+  tables define no antibody metadata row, so the engine rejects them at
+  metadata-column validation and the helper rejects them fail-closed. **Missing/extra sample rows only warn**
   (META-009/META-011) and the engine may silently drop a missing replicate
   from multi-antibody grouping. Run `scripts/check_metadata_sync.py` as the
   fail-closed preflight for path sync and exact pair coverage; the IGV helper
@@ -700,17 +717,24 @@ column. The port replicates that with the engine's metadata binding:
   `--profile NAME` mirrors the engine: only bare names from
   `<workflow_dir>/profiles/NAME.toml` (preferred) or `NAME.oxoflow` are
   accepted (path/cwd forms rejected). Profiles and workflow TOML are parsed
-  strictly with Python's stdlib `tomllib` on Python >= 3.11, or the vendored
-  CPython 3.12 `tomllib` package in `scripts/_tomllib` on older Python (no
-  extra dependency; vendored files keep their MIT/PSF headers). This accepts
-  a UTF-8 BOM and quoted/dotted keys like the engine, rejects invalid TOML,
-  and mirrors the engine's bool coercion for `multi_antibody`;
-  `profile_mode = "fill"` keeps workflow-declared values and `override`
-  applies profile values, falling back to workflow when the profile omits
-  the key. Without `--profile`, the helper reads only the workflow file and
-  does not apply profile overrides (use `--profile multi_antibody` before
-  the profile plan; `metadata_antibodies.py` is the runtime empty-antibody
-  check).
+  with a conservative TOML 1.0 subset using Python's stdlib `tomllib` on
+  Python >= 3.11, or the vendored CPython 3.12 `tomllib` package in
+  `scripts/_tomllib` on older Python (no extra dependency; vendored files
+  keep their MIT/PSF headers). It accepts a UTF-8 BOM and quoted/dotted keys
+  and mirrors the engine's bool coercion for `multi_antibody`, but it is
+  intentionally narrower than the engine's TOML grammar: it rejects invalid
+  TOML, integers outside signed 64-bit range, non-finite floats (including
+  `1e400`
+  overflow and literal `inf`/`nan`), nesting deeper than 64 levels
+  (catching `RecursionError`), and TOML 1.1/permissive forms the engine
+  accepts (inline-table trailing commas/newlines, `\e`/`\x` escapes, optional
+  seconds, leap seconds, year `0000`). The engine is the canonical TOML
+  validator. `profile_mode = "fill"` keeps workflow-declared values and
+  `override` applies profile values, falling back to workflow when the
+  profile omits the key. Without `--profile`, the helper reads only the
+  workflow file and does not apply profile overrides (use `--profile
+  multi_antibody` before the profile plan; `metadata_antibodies.py` is the
+  runtime empty-antibody check).
 - `config.multi_antibody = true` — runs `macs3_consensus_multi`,
   `homer_annotate_consensus_multi`, `annotate_boolean_peaks_multi`,
   `subread_featurecounts_multi` and `deseq2_qc_multi` once per distinct
@@ -808,12 +832,16 @@ Workflow Summary, `skip_qc` is documented as the FastQC-only alias of
 module comments contain no internal runtime history. The metadata sync tests
 also cover sample-row coverage, TSV/CSV delimiter agreement with
 `metadata_antibodies.py`, invalid-UTF-8 errors, single-quoted, quoted,
-dotted, and BOM TOML handling, strict TOML parser parity including invalid
-numeric/date/escape forms and the vendored fallback, JSON list/sample-key
-shapes, strict JSON BOM/null/duplicate-key/lone-surrogate engine parity,
-profile resolution/fill/override engine parity, empty/missing
-`[[pairs]]` experiment behavior, drift fail-closed behavior, and Markdown
-table structure in this README.
+dotted, and BOM TOML handling, conservative TOML 1.0 preflight limits
+(signed 64-bit integer/float range, nesting/recursion limits, and documented
+rejection of engine-accepted TOML 1.1/permissive forms), the vendored
+fallback, JSON list/sample-key shapes, strict JSON
+BOM/null/duplicate-key/lone-surrogate/nesting/number limits, JSON `antibody`
+scalar formatting (lowercase booleans, decimal integers) with conservative
+rejection of floats/arrays/objects, profile resolution/fill/override engine
+probes,
+empty/missing `[[pairs]]` experiment behavior, drift fail-closed behavior,
+and Markdown table structure in this README.
 `test/test_deseq2_r.py` executes `scripts/deseq2_qc.r` with real `Rscript`
 against in-repo R package stubs to exercise VST success, the low-variance
 fallback and degenerate-distance heatmap breaks. The Python tests use only

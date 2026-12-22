@@ -1640,6 +1640,15 @@ def quickstart_metadata_recipe_and_roster_guard():
         assert "Rows match `pair_ids`/" not in rn
         assert "strict UTF-8 without BOM" in rn
         assert "rejects null values" in rn
+        assert "conservative fail-closed subset" in rn
+        assert "TOML 1.0 subset" in rn
+        assert "nesting deeper than 64 levels" in rn
+        assert "floating-point" in rn
+        assert "TOML 1.1/permissive forms" in rn
+        assert "engine is canonical" in rn
+        assert "strict TOML parser parity" not in rn
+        assert "conservative fail-closed subset" in reqs
+        assert "engine is the canonical validator" in reqs
         cm = _read(H.ROOT / "modules" / "consensus_multi.oxoflow")
         assert "TSV/CSV" in cm and "JSON" in cm, cm[:600]
         assert "no-sheet" not in cm and "a TSV whose" not in cm
@@ -1828,7 +1837,7 @@ def markdown_tables_well_formed_guard():
 
 
 @test
-def metadata_engine_parity_json_bom_null_and_missing_experiment_guard():
+def metadata_json_engine_behavior_guard():
     import shutil
 
     with tempfile.TemporaryDirectory(prefix="chip-json-parity-") as tmp:
@@ -1898,12 +1907,21 @@ def metadata_engine_parity_json_bom_null_and_missing_experiment_guard():
                  {"sample": "CTRL1", "antibody": ""}]
         write_main("samples.json")
         json_bytes = json.dumps(valid).encode("utf-8")
+
+        def nested_json(depth):
+            meta = "[" * depth + "1" + "]" * depth
+            return (
+                '[{"sample": "IP1", "antibody": "H3K4me3", "meta": %s},'
+                ' {"sample": "CTRL1", "antibody": ""}]' % meta
+            ).encode("utf-8")
+
         cases = (
             ("valid", json_bytes, True, None),
             ("valid_surrogate_pair_extra",
              b'[{"sample": "IP1", "antibody": "H3K4me3",'
              b' "note": "\\ud83d\\ude00"},'
              b' {"sample": "CTRL1", "antibody": ""}]', True, None),
+            ("nested_json_32", nested_json(32), True, None),
             ("bom", b"\xef\xbb\xbf" + json_bytes, False, "bom"),
             ("null_antibody", json.dumps(
                 [{"sample": "IP1", "antibody": "H3K4me3"},
@@ -1934,6 +1952,16 @@ def metadata_engine_parity_json_bom_null_and_missing_experiment_guard():
              b'[{"sample": "IP1", "antibody": "H3K4me3", "\\ud800": "x"},'
              b' {"sample": "CTRL1", "antibody": ""}]', False, "surrogate"),
             ("empty_list", b"[]", False, "empty"),
+            ("deep_json_128", nested_json(128), False, "depth"),
+            ("deep_json_600", nested_json(600), False, "depth"),
+            ("deep_json_1200", nested_json(1200), False, "depth"),
+            ("json_float_overflow",
+             b'[{"sample": "IP1", "antibody": "H3K4me3", "note": 1e400},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "number"),
+            ("json_int_out_of_range",
+             b'[{"sample": "IP1", "antibody": "H3K4me3",'
+             b' "note": 9223372036854775808},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "number"),
         )
         for label, payload, should_pass, kind in cases:
             path = ws / "samples.json"
@@ -1967,6 +1995,28 @@ def metadata_engine_parity_json_bom_null_and_missing_experiment_guard():
                     assert sync.returncode != 0 and "is empty" in sync.stderr, sync.stderr
                     assert ab.returncode != 0 and "is empty" in ab.stderr, ab.stderr
                     assert "validation error" in engine.stderr or "antibody" in engine.stderr, engine.stderr[-1200:]
+                elif kind == "depth":
+                    assert "nesting exceeds helper limit" in sync.stderr, (
+                        label, sync.stderr
+                    )
+                    assert "nesting exceeds helper limit" in ab.stderr, (
+                        label, ab.stderr
+                    )
+                    assert "invalid JSON metadata file" in engine.stderr, (
+                        label, engine.stderr[-1200:]
+                    )
+                elif kind == "number":
+                    assert (
+                        "outside signed 64-bit range" in sync.stderr
+                        or "non-finite JSON number" in sync.stderr
+                    ), (label, sync.stderr)
+                    assert (
+                        "outside signed 64-bit range" in ab.stderr
+                        or "non-finite JSON number" in ab.stderr
+                    ), (label, ab.stderr)
+                    assert "invalid JSON metadata file" in engine.stderr, (
+                        label, engine.stderr[-1200:]
+                    )
                 else:
                     assert "null" in engine.stderr, engine.stderr[-1200:]
                     assert "null" in sync.stderr and "null" in ab.stderr, (sync.stderr, ab.stderr)
@@ -2046,6 +2096,140 @@ def metadata_engine_parity_json_bom_null_and_missing_experiment_guard():
             assert sync.returncode == 0 and "OK:" in sync.stdout, (
                 pair, sync.stdout, sync.stderr
             )
+
+
+@test
+def metadata_json_antibody_types_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-ab-types-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.json"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        json_path = ws / "samples.json"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+        def write_rows(value):
+            rows = [
+                {"sample": sample, "antibody": (value if idx < 2 else "")}
+                for idx, sample in enumerate(samples)
+            ]
+            json_path.write_text(json.dumps(rows), encoding="utf-8")
+
+        def run_sync(args):
+            return subprocess.run(
+                [sys.executable, str(sync_script)] + list(args), cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_ab():
+            return subprocess.run(
+                [sys.executable, str(ab_script), str(json_path)], cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(profile="multi_antibody"):
+            cmd = [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        def consensus_paths(proc):
+            plan = json.loads(proc.stdout)
+            paths = set()
+            for rule in plan["plan"]:
+                match = re.search(
+                    r"CONS=results/.*/consensus/([^\n]+)", rule.get("command", "")
+                )
+                if match:
+                    paths.add(match.group(1))
+            return paths
+
+        # Engine-observed scalar formatting: booleans are lowercase
+        # true/false and integers are decimal, matching both helpers.
+        scalars = (
+            (True, "true"),
+            (False, "false"),
+            (123, "123"),
+            (0, "0"),
+            (-5, "-5"),
+        )
+        for value, expected in scalars:
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode == 0 and ab.stdout.strip() == expected, (
+                value, ab.stdout, ab.stderr
+            )
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                value, sync.stdout, sync.stderr
+            )
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+            assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+            paths = consensus_paths(engine)
+            assert expected in paths, (value, expected, sorted(paths)[:5])
+
+        # JSON floats are accepted by the engine but rejected conservatively
+        # by both helpers (engine float text formatting can differ from
+        # Python, e.g. 9.999999999999999e20; canonical validation is engine).
+        for value in (1.5, 0.0, -0.0, 1e-5, 1e20, 9.999999999999999e20,
+                      1.2345678901234567):
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr
+            )
+            assert "floating-point" in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode != 0 and "antibody" in sync.stderr, (
+                value, sync.stdout, sync.stderr
+            )
+            assert "floating-point" in sync.stderr, (value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+            assert consensus_paths(engine), value
+
+        # Arrays/objects (including empty []) are rejected cleanly by both
+        # helpers; the engine rejects them in multi-antibody planning too.
+        for value, kind in (([], "array"), (["x"], "array"),
+                            ({}, "object"), ({"k": "v"}, "object")):
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr
+            )
+            assert kind in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode != 0 and "antibody" in sync.stderr, (
+                value, sync.stdout, sync.stderr
+            )
+            assert kind in sync.stderr, (value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode != 0 and (
+                "validation error" in engine.stderr
+                or "safe default character set" in engine.stderr
+                or "Wildcard 'antibody'" in engine.stderr
+            ), (value, engine.stderr[-1500:])
 
 
 @test
@@ -2320,7 +2504,7 @@ def metadata_profile_preflight_and_engine_guard():
 
 
 @test
-def metadata_toml_profile_and_workflow_engine_parity_guard():
+def metadata_toml_profile_and_workflow_engine_guard():
     import shutil
 
     with tempfile.TemporaryDirectory(prefix="chip-toml-parity-") as tmp:
@@ -2556,6 +2740,178 @@ def metadata_toml_profile_and_workflow_engine_parity_guard():
         fixture_table()
         engine = run_engine()
         assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+
+@test
+def metadata_toml_conservative_limits_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-toml-limits-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        shutil.copyfile(
+            H.ROOT / "test" / "fixtures" / "samples.tsv", ws / "samples.tsv"
+        )
+        script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def run_sync(args):
+            return subprocess.run(
+                [sys.executable, str(script)] + list(args), cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(profile=None):
+            cmd = [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        def write_profile(name, content):
+            (ws / "profiles" / (name + ".toml")).write_text(
+                content, encoding="utf-8"
+            )
+
+        def multi_run_rules(proc):
+            plan = json.loads(proc.stdout)
+            return [
+                r["name"] for r in plan["plan"]
+                if "consensus_multi" in r["name"] and r.get("status") == "run"
+            ]
+
+        # Out-of-range TOML integers and non-finite floats fail closed;
+        # boundary int64 values and finite 1e308 are accepted by both.
+        write_profile(
+            "bounds",
+            "[config]\nmulti_antibody = true\n"
+            "x = 9223372036854775807\ny = -9223372036854775808\n"
+            "z = 1e308\n",
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "bounds"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+        engine = run_engine(profile="bounds")
+        assert engine.returncode == 0 and multi_run_rules(engine), (
+            engine.stderr[-1500:]
+        )
+        out_of_range = (
+            ("int_over", "9223372036854775808"),
+            ("hex_over", "0xFFFFFFFFFFFFFFFF"),
+            ("int_under", "-9223372036854775809"),
+            ("int_huge", "9" * 100),
+            ("float_over", "1e400"),
+        )
+        for label, expr in out_of_range:
+            name = "bad_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\nx = %s\n" % expr
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert (
+                "outside signed 64-bit range" in proc.stderr
+                or "non-finite TOML float" in proc.stderr
+            ), (label, proc.stderr)
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode != 0 and "failed to parse profile" in engine.stderr, (
+                label, engine.stderr[-1500:]
+            )
+
+        # Deep TOML nesting: depth 32 accepted by helper and engine; depth
+        # 100 and 1200 rejected cleanly (the latter catches RecursionError).
+        write_profile(
+            "depth32",
+            "[config]\nmulti_antibody = true\nx = %s\n"
+            % ("[" * 32 + "1" + "]" * 32),
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "depth32"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+        engine = run_engine(profile="depth32")
+        assert engine.returncode == 0 and multi_run_rules(engine), (
+            engine.stderr[-1500:]
+        )
+        for depth in (100, 1200):
+            name = "depth%d" % depth
+            write_profile(
+                name,
+                "[config]\nmulti_antibody = true\nx = %s\n"
+                % ("[" * depth + "1" + "]" * depth),
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                depth, proc.stdout, proc.stderr
+            )
+            assert "nesting exceeds helper limit" in proc.stderr, (
+                depth, proc.stderr
+            )
+            assert "Traceback" not in proc.stderr, (depth, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode != 0, (depth, engine.stdout[:500])
+
+        # Engine-accepted TOML 1.1/permissive forms are intentionally
+        # rejected by the conservative TOML 1.0 helper (documented narrower
+        # subset; engine remains canonical).
+        permissive = (
+            ("inline_trailing_comma", "x = { a = 1, }"),
+            ("inline_newline", "x = {\n a = 1 }"),
+            ("esc_e", 'x = "\\e"'),
+            ("esc_x", 'x = "\\x20"'),
+            ("optional_seconds", "x = 07:32"),
+            ("leap_second", "x = 1979-05-27T07:32:60Z"),
+            ("year_zero", "x = 0000-01-01"),
+        )
+        for label, body in permissive:
+            name = "toml11_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\n%s\n" % body
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert "TOML 1.0" in proc.stderr and "engine is canonical" in proc.stderr, (
+                label, proc.stderr
+            )
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode == 0 and multi_run_rules(engine), (
+                label, engine.stderr[-1500:]
+            )
+        for label, body in (("literal_inf", "x = inf"),
+                            ("literal_nan", "x = nan")):
+            name = "toml_nonfinite_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\n%s\n" % body
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert "non-finite TOML float" in proc.stderr, (label, proc.stderr)
+            assert "engine is canonical" in proc.stderr, (label, proc.stderr)
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode == 0 and multi_run_rules(engine), (
+                label, engine.stderr[-1500:]
+            )
 
 
 @test

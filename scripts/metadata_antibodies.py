@@ -3,16 +3,23 @@
 
 The multi-antibody IGV rule needs the distinct non-empty values of the
 engine's `antibody` metadata column without re-scanning stale result
-directories. This helper mirrors the engine's metadata loader:
+directories. This helper mirrors supported engine metadata behavior with
+conservative fail-closed validation:
   - TSV (default, `.tsv`/`.txt`): tab-delimited, header row required; the
     first column is the sample id and a header column named `antibody`
     holds the antibody value (column position is not fixed);
   - CSV (`.csv`): comma-delimited, same header rule;
   - JSON (`.json`): strict UTF-8 without BOM, list of objects, each with
     non-empty `sample` and an `antibody` key; null values anywhere, duplicate
-    object keys, non-standard constants, and lone UTF-16 surrogates (escaped
-    or raw) are rejected cleanly (matching the engine's strict JSON-to-TOML
-    loader);
+    object keys, non-standard constants, lone UTF-16 surrogates (escaped or
+    raw), non-finite numbers, integers outside signed 64-bit range, and
+    container nesting deeper than 64 levels are rejected cleanly (catching
+    `RecursionError`). JSON `antibody` values must be strings, booleans
+    (formatted lowercase `true`/`false` like the engine), or signed 64-bit
+    integers; JSON floating-point numbers, arrays, and objects are rejected
+    conservatively (the engine accepts float antibodies and is canonical for
+    their formatting). This is a conservative fail-closed subset; the engine
+    is the canonical metadata validator and may accept additional edge forms;
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
     empty lines and lines starting exactly with `#`;
@@ -35,8 +42,13 @@ import argparse
 import csv
 import io
 import json
+import math
 import sys
 from pathlib import Path
+
+MAX_JSON_DEPTH = 64
+JSON_INT_MIN = -(1 << 63)
+JSON_INT_MAX = (1 << 63) - 1
 
 
 def fail(msg):
@@ -110,31 +122,101 @@ def read_tsv_or_csv(path, kind):
     return sample_ids, values
 
 
-def reject_json_nulls(value, where):
-    if value is None:
-        raise ValueError(
-            "null value at %s (engine JSON->TOML conversion rejects null)" % where
-        )
-    if isinstance(value, dict):
-        for key, child in value.items():
-            reject_json_nulls(child, "%s.%s" % (where, key))
-    elif isinstance(value, list):
-        for item_idx, child in enumerate(value):
-            reject_json_nulls(child, "%s[%d]" % (where, item_idx))
+def _path_key(loc, key):
+    if isinstance(key, str) and key and all(
+        ch.isalnum() or ch in "_-" for ch in key
+    ):
+        return "%s.%s" % (loc, key)
+    return "%s[%r]" % (loc, key)
 
 
-def reject_json_surrogates(value, where):
+def validate_json_document(value, where="metadata"):
+    """Iterative conservative validation: depth, nulls, types, surrogates."""
+    stack = [(value, 1, where)]
+    while stack:
+        item, depth, loc = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(
+                "JSON nesting exceeds helper limit %d at %s (conservative "
+                "fail-closed limit; engine is canonical)"
+                % (MAX_JSON_DEPTH, loc)
+            )
+        if item is None:
+            raise ValueError(
+                "null value at %s (engine JSON->TOML conversion rejects null)"
+                % loc
+            )
+        if isinstance(item, str):
+            for ch in item:
+                if 0xD800 <= ord(ch) <= 0xDFFF:
+                    raise ValueError("lone UTF-16 surrogate at %s" % loc)
+            continue
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if item < JSON_INT_MIN or item > JSON_INT_MAX:
+                raise ValueError(
+                    "JSON integer at %s is outside signed 64-bit range "
+                    "(helper conservative limit; engine is canonical)" % loc
+                )
+            continue
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError(
+                    "non-finite JSON number at %s (engine rejects number out "
+                    "of range; helper conservative limit)" % loc
+                )
+            continue
+        if isinstance(item, dict):
+            for key, child in item.items():
+                for ch in key:
+                    if 0xD800 <= ord(ch) <= 0xDFFF:
+                        raise ValueError(
+                            "lone UTF-16 surrogate at %s key" % loc
+                        )
+                stack.append((child, depth + 1, _path_key(loc, key)))
+            continue
+        if isinstance(item, list):
+            for item_idx, child in enumerate(item):
+                stack.append((child, depth + 1,
+                              "%s[%d]" % (loc, item_idx)))
+            continue
+        raise ValueError("unsupported JSON value at %s" % loc)
+
+
+def json_antibody_text(value, where):
+    """Convert a supported JSON antibody scalar; reject floats/containers."""
     if isinstance(value, str):
-        for ch in value:
-            if 0xD800 <= ord(ch) <= 0xDFFF:
-                raise ValueError("lone UTF-16 surrogate at %s" % where)
+        text = value.strip()
+        return text or None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        if value < JSON_INT_MIN or value > JSON_INT_MAX:
+            raise ValueError(
+                "`antibody` integer at %s is outside signed 64-bit range "
+                "(helper conservative limit; engine is canonical)" % where
+            )
+        return str(value)
+    if isinstance(value, float):
+        raise ValueError(
+            "`antibody` at %s is a JSON floating-point number; the "
+            "conservative helper accepts only strings, booleans, or signed "
+            "64-bit integers (use a JSON string to pin a float-like label; "
+            "engine is canonical for float formatting)" % where
+        )
+    if isinstance(value, list):
+        kind = "array"
     elif isinstance(value, dict):
-        for key, child in value.items():
-            reject_json_surrogates(key, "%s key" % where)
-            reject_json_surrogates(child, "%s.%s" % (where, key))
-    elif isinstance(value, list):
-        for item_idx, child in enumerate(value):
-            reject_json_surrogates(child, "%s[%d]" % (where, item_idx))
+        kind = "object"
+    else:
+        kind = type(value).__name__
+    raise ValueError(
+        "`antibody` at %s must be a string, boolean, or signed 64-bit "
+        "integer (got JSON %s; helper rejects this type conservatively, and "
+        "the engine rejects arrays/objects in multi-antibody planning)"
+        % (where, kind)
+    )
 
 
 def reject_json_constant(name):
@@ -171,9 +253,24 @@ def read_json(path):
             parse_constant=reject_json_constant,
             object_pairs_hook=reject_duplicate_json_keys,
         )
-        reject_json_surrogates(data, "metadata")
     except ValueError as exc:
         fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
+    except RecursionError:
+        fail(
+            f"cannot read/parse JSON metadata_file {path}: JSON nesting "
+            f"exceeds helper limit {MAX_JSON_DEPTH} or parser recursion limit "
+            "(conservative fail-closed limit; engine is canonical)"
+        )
+    try:
+        validate_json_document(data, "metadata")
+    except ValueError as exc:
+        fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
+    except RecursionError:
+        fail(
+            f"cannot read/parse JSON metadata_file {path}: JSON traversal "
+            f"exceeded recursion limit (helper conservative limit "
+            f"{MAX_JSON_DEPTH}; engine is canonical)"
+        )
     if not isinstance(data, list):
         fail(f"{path} must be a JSON list of objects")
     if not data:
@@ -184,17 +281,16 @@ def read_json(path):
     for idx, row in enumerate(data, 1):
         if not isinstance(row, dict):
             fail(f"{path} row {idx} is not an object")
-        try:
-            reject_json_nulls(row, "row %d" % idx)
-        except ValueError as exc:
-            fail(f"{path}: {exc}")
         sample = row.get("sample")
         if not isinstance(sample, str) or not sample.strip():
             fail(f"{path} row {idx} has a missing or empty 'sample' key")
         sample_ids.append(sample.strip())
         if "antibody" in row:
             found_key = True
-            val = str(row.get("antibody")).strip()
+            try:
+                val = json_antibody_text(row.get("antibody"), "row %d" % idx)
+            except ValueError as exc:
+                fail(f"{path} row {idx} has invalid {exc}")
             if val:
                 values.append(val)
     check_duplicates(path, sample_ids)
