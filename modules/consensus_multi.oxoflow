@@ -7,8 +7,9 @@
 # DISTINCT ANTIBODY via the engine's input_groups + metadata binding
 # (Traitome/oxo-flow #234):
 #
-#   [workflow] metadata_file = a TSV whose first column is the sample id
-#               (matching pair_ids) with an `antibody` column
+#   [workflow] metadata_file = metadata table (TSV/CSV with first-column
+#               sample id + `antibody` column, or JSON objects with
+#               `sample`/`antibody` keys); required for every run
 #   input_groups = [{ pattern = "results/.../{sample}...",
 #                     group_by = "meta.antibody" }]
 #
@@ -20,8 +21,9 @@
 #
 # Empty antibody cells (input/control samples) never form a group — the
 # consensus chain covers exactly the ChIP samples, like upstream.
-# Single-antibody and no-sheet runs keep the default rules in
-# modules/consensus.oxoflow (when = "... && !config.multi_antibody").
+# Single-antibody runs keep the default rules in modules/consensus.oxoflow
+# (when = "... && !config.multi_antibody"); every run still requires the
+# metadata table (see README; there is no metadata-free workflow).
 # In narrow_peak mode the *_narrow_multi rules below take over with the
 # upstream narrow_peak layout, exactly like the default *_narrow rules.
 
@@ -64,7 +66,7 @@ awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' "$OUT/{anti
 Rscript scripts/plot_peak_intersect.r -i "$OUT/{antibody}.consensus_peaks.boolean.intersect.txt" -o "$OUT/{antibody}.consensus_peaks.boolean.intersect.plot.pdf"
 # printf so the file carries a REAL tab: TOML's \\t reaches the shell
 # as a backslash-t and echo prints it literally — igv_files_to_session
-# splits replace_paths.txt on tabs (live: 'not enough values to unpack').
+# splits replace_paths.txt on tabs.
 printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > "$OUT/{antibody}.consensus_peaks.antibody.txt"
 for f in {antibody}.consensus_peaks.txt {antibody}.consensus_peaks.boolean.txt {antibody}.consensus_peaks.boolean.intersect.txt {antibody}.consensus_peaks.bed {antibody}.consensus_peaks.saf {antibody}.consensus_peaks.boolean.intersect.plot.pdf {antibody}.consensus_peaks.antibody.txt; do
     [ -s "$OUT/$f" ] || { echo "[chipseq] macs3_consensus_multi did not produce $f" >&2; exit 1; }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regression tests for the PR #20 review findings (B1/B2 and nits N1-N7).
+"""Regression tests for the PR #20 review findings (B1/B2 and nits N1-N7)
+and PR #23 usability/documentation contract guards.
 
 Executes rendered rule shells with deterministic stubs and exact-argv checks.
 """
@@ -281,6 +282,81 @@ def metadata_antibodies_supported_formats_and_failclosed():
         assert proc.returncode != 0
         assert "absent from metadata_file" in proc.stderr and "H3K27ac" in proc.stderr, proc.stderr
         assert not (ws / "results/igv/broad_peak/igv_session.xml").exists()
+
+
+@test
+def metadata_antibodies_hardening_and_format_guard():
+    script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+    def run(args):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-ab-parity-") as tmp:
+        root = Path(tmp)
+        valid = "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"
+        for name, content in (
+            ("comments.tsv",
+             "\n# cohort\nsample\tantibody\n# note\nIP1\tH3K4me3\n\nCTRL1\t\"\"\n"),
+            ("comments.csv",
+             "# cohort\nsample,antibody\n# note\nIP1,H3K4me3\nCTRL1,\"\"\n"),
+            ("plain", valid),
+            ("plain.txt", valid),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode == 0 and "H3K4me3" in proc.stdout, (
+                name, proc.stdout, proc.stderr
+            )
+        for name, content in (
+            ("meta.dat", valid),
+            ("meta.TSV", valid),
+            ("plain_comma", "sample,antibody\nIP1,H3K4me3\n"),
+            ("meta.txt", "sample,antibody\nIP1,H3K4me3\n"),
+            ("meta.csv", valid),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode != 0, (name, proc.stdout, proc.stderr)
+        for name, content, needle in (
+            ("nosample.json", json.dumps([{"antibody": "H3K4me3"}]),
+             "missing or empty 'sample' key"),
+            ("nonobject.json", json.dumps(["antibody"]), "is not an object"),
+            ("dup.tsv", "sample\tantibody\nIP1\tH3K4me3\nIP1\tH3K4me3\n",
+             "duplicate sample id"),
+            ("emptysample.tsv", "sample\tantibody\n\tH3K4me3\n",
+             "empty sample id"),
+            ("badfields.tsv", "sample\tantibody\nIP1\tH3K4me3\textra\n",
+             "expected 2"),
+            ("indented.tsv", "  # note\n" + valid, "no 'antibody' header column"),
+            ("spaceblank.tsv", "   \n" + valid, "no 'antibody' header column"),
+            ("noab.json", json.dumps([{"sample": "IP1"}]),
+             "no 'antibody' key"),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode != 0 and needle in proc.stderr, (
+                name, proc.stdout, proc.stderr
+            )
+        bad = root / "badutf8.tsv"
+        bad.write_bytes(b"sample\tanti\xffbody\nIP1\tH3K4me3\n")
+        proc = run([str(bad)])
+        assert proc.returncode != 0 and "cannot read metadata_file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+
+        # Optional expected-sample check fails closed on missing rows.
+        path = root / "valid.tsv"
+        path.write_text(valid, encoding="utf-8")
+        proc = run([str(path), "--expected-samples", "IP1,CTRL1"])
+        assert proc.returncode == 0 and "H3K4me3" in proc.stdout, (proc.stdout, proc.stderr)
+        proc = run([str(path), "--expected-samples", "IP1,CTRL1,S1_REP2"])
+        assert proc.returncode != 0, proc.stdout
+        assert "missing metadata rows for required sample(s): S1_REP2" in proc.stderr, proc.stderr
 
 
 @test
@@ -808,6 +884,2149 @@ def multiqc_library_clean_config_helper():
         subprocess.run([sys.executable, str(script), "--base", str(base), "--out", str(out3),
                         "--libraries", "u.1"], check=True, capture_output=True, text=True)
         assert r"\.u\.1(?=[._]|$)" in out3.read_text(encoding="utf-8")
+
+
+def _norm_ws(text):
+    return re.sub(r"\s+", " ", text)
+
+
+def _assert_rejected(check, *args):
+    try:
+        check(*args)
+    except AssertionError:
+        return
+    raise AssertionError("guard accepted state that should have been rejected")
+
+
+@test
+def fai_required_on_default_path_docs_and_plan_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_text = _read(H.ROOT / "main.oxoflow")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+
+    def check(readme_text, metadata_obj, main_src):
+        rn = _norm_ws(readme_text)
+        for pat in (
+            r"`?fai`?[^.]{0,100}only (?:needed|required)[^.]{0,100}make_star_index",
+            r"`?fai`?[^.]{0,100}required only[^.]{0,100}make_star_index",
+            r"FASTA index[^.]{0,80}only (?:needed|required)[^.]{0,80}make_star_index",
+        ):
+            assert not re.search(pat, rn, re.I), ("STAR-only fai claim", pat)
+        row = next((ln for ln in readme_text.splitlines() if ln.startswith("| `fai` |")), "")
+        assert row, "README config table missing fai row"
+        assert "required on the default path" in row.lower(), row
+        assert "align::markduplicates" in row and "filter::picard_collectmultiplemetrics" in row, row
+        assert "make_star_index" in row, row
+        assert not re.search(r"only\s+(?:needed|required)|required\s+only", row, re.I), row
+        assert re.search(
+            r"genome FASTA \(`fasta`\)[^.]*FASTA index \(`fai`\)[^.]*required on the default path",
+            rn, re.I,
+        ), "requirements bullet must state fai is required on the default path"
+        assert re.search(r"default `aligner = \"bwa\"`[^.]*`fai`", rn), (
+            "default-path reference keys must include fai"
+        )
+        quick = re.search(
+            r"Minimal one-IP-plus-control example:.*?```toml\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert quick, "quickstart TOML example missing"
+        assert 'fai = "/data/ref/genome.fa.fai"' in quick.group(1), quick.group(1)
+        assert "fai is required on the default path" in quick.group(1).lower(), quick.group(1)
+        mn = _norm_ws(main_src)
+        assert re.search(r"required on the default path.{0,300}fai\s*=", mn, re.I), (
+            "main.oxoflow fai comment must state the default-path requirement"
+        )
+        reqs = metadata_obj["installation"]["requirements"]
+        fai_reqs = [r for r in reqs if re.search(r"\bfai\b", r)]
+        assert len(fai_reqs) == 1, fai_reqs
+        req = _norm_ws(fai_reqs[0])
+        assert "required on the default path" in req.lower(), req
+        assert "make_star_index" in req, req
+        assert not re.search(r"only\s+(?:needed|required)|required\s+only", req, re.I), req
+
+    check(readme, metadata, main_text)
+
+    # Mutations: each historical STAR-only claim must be rejected by the guard.
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `fai` |"))
+    old_row = ('| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index '
+               '(required only with `make_star_index=true`, or derive with `make_chrom_sizes=true`) |')
+    assert old_row != cur_row
+    _assert_rejected(check, readme.replace(cur_row, old_row, 1), metadata, main_text)
+    old_bullet = "- genome FASTA (`fasta`; the FASTA index `fai` is only needed for\n  `make_star_index`)"
+    bad_readme = re.sub(
+        r"- genome FASTA \(`fasta`\) and its FASTA index.*?make_chrom_sizes = true`",
+        old_bullet, readme, count=1, flags=re.S,
+    )
+    assert bad_readme != readme
+    _assert_rejected(check, bad_readme, metadata, main_text)
+    bad_meta = json.loads(json.dumps(metadata))
+    for idx, req in enumerate(bad_meta["installation"]["requirements"]):
+        if re.search(r"\bfai\b", req):
+            bad_meta["installation"]["requirements"][idx] = (
+                "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)"
+            )
+    _assert_rejected(check, readme, bad_meta, main_text)
+
+    # Execution: the default plan requires fai on the BWA path, and a missing
+    # fai fails the default dry-run instead of planning the Picard rules.
+    plan, _ = H.plan_dry_run()
+    for name in ("align::markduplicates_S1_REP1",
+                 "filter::picard_collectmultiplemetrics_S1_REP1"):
+        rule = H.run_rule(plan, name)
+        assert rule["status"] == "run", (name, rule["status"])
+        assert any(p.endswith("genome.fa.fai") for p in rule["inputs_expanded"]), (
+            name, rule["inputs_expanded"]
+        )
+    missing = "/nonexistent/chipseq-fai-guard/genome.fa.fai"
+    data, proc = H.plan_dry_run(["--arg", "fai=" + missing], allow_rc=(1,))
+    assert proc.returncode != 0, proc.stdout[:1000]
+    assert missing in data.get("missing_inputs", []), data.get("missing_inputs")
+    assert "does not exist" in proc.stderr, proc.stderr[-1000:]
+
+
+@test
+def fragment_size_noop_docs_and_command_usage_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_text = _read(H.ROOT / "main.oxoflow")
+    summary_py = _read(H.ROOT / "scripts" / "multiqc_workflow_summary.py")
+
+    def check(readme_text, main_src, summary_src):
+        m = re.search(r"(?m)^fragment_size\s*=\s*(\d+)\s*$", main_src)
+        assert m and m.group(1) == "200", "main.oxoflow fragment_size default must be 200"
+        row = next(
+            (ln for ln in readme_text.splitlines() if ln.startswith("| `fragment_size` |")),
+            "",
+        )
+        assert row, "README config table missing fragment_size row"
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        assert cells[1] == "200", cells
+        assert re.search(r"\bno-op\b|\bunused\b", row, re.I), row
+        assert "paired-end" in row.lower(), row
+        assert "0 = auto" not in row and "fragment size (bp)" not in row, row
+        assert re.search(
+            r'\(\s*"fragment_size"\s*,\s*"integer"\s*,\s*200\s*\)', summary_src
+        ), "Workflow Summary schema default must match the port default 200"
+        assert re.search(r"`fragment_size` is accepted but unused", readme_text), (
+            "README known divergences must document fragment_size as unused"
+        )
+
+    check(readme, main_text, summary_py)
+
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `fragment_size` |"))
+    old_row = "| `fragment_size` | 0 | int; fragment size (bp); 0 = auto |"
+    assert old_row != cur_row
+    _assert_rejected(
+        check, readme.replace(cur_row, old_row, 1), main_text, summary_py
+    )
+    _assert_rejected(
+        check, readme, main_text.replace("fragment_size = 200", "fragment_size = 0", 1),
+        summary_py,
+    )
+    bad_summary = summary_py.replace(
+        '("fragment_size", "integer", 200)', '("fragment_size", "integer", 0)', 1
+    )
+    assert bad_summary != summary_py
+    _assert_rejected(check, readme, main_text, bad_summary)
+
+    base, _ = H.plan_dry_run()
+    base_rules = H.rule_map(base)
+    frag_rules = sorted(
+        n for n, r in base_rules.items() if "fragment_size" in (r.get("command") or "")
+    )
+    assert frag_rules == ["report::multiqc_workflow_summary"], frag_rules
+    assert "--config fragment_size=200" in base_rules["report::multiqc_workflow_summary"]["command"]
+
+    p300, _ = H.plan_dry_run(["--arg", "fragment_size=300"])
+    r300 = H.rule_map(p300)
+    changed = []
+    for n in sorted(set(base_rules) | set(r300)):
+        a, b = base_rules.get(n), r300.get(n)
+        if a is None or b is None:
+            changed.append((n, ["presence"]))
+            continue
+        fields = [
+            f for f in ("status", "command", "inputs_expanded", "outputs_expanded")
+            if a.get(f) != b.get(f)
+        ]
+        if fields:
+            changed.append((n, fields))
+    assert changed == [("report::multiqc_workflow_summary", ["command"])], changed
+    assert "--config fragment_size=300" in r300["report::multiqc_workflow_summary"]["command"]
+
+    # The Workflow Summary omits the upstream-default 200 and renders an override.
+    script = H.ROOT / "scripts" / "multiqc_workflow_summary.py"
+    with tempfile.TemporaryDirectory(prefix="chip-frag-") as tmp:
+        out200 = Path(tmp) / "out200"
+        subprocess.run(
+            [sys.executable, str(script), "--out-dir", str(out200),
+             "--engine-version", "0.38.0", "--config", "fragment_size=200"],
+            check=True, capture_output=True, text=True,
+        )
+        text200 = (out200 / "workflow_summary_mqc.yaml").read_text(encoding="utf-8")
+        assert "fragment_size" not in text200, text200
+        out300 = Path(tmp) / "out300"
+        subprocess.run(
+            [sys.executable, str(script), "--out-dir", str(out300),
+             "--engine-version", "0.38.0", "--config", "fragment_size=300"],
+            check=True, capture_output=True, text=True,
+        )
+        text300 = (out300 / "workflow_summary_mqc.yaml").read_text(encoding="utf-8")
+        assert "fragment_size" in text300 and "300" in text300, text300
+
+
+@test
+def skip_qc_documented_fastqc_alias_and_plan_contract():
+    readme = _read(H.ROOT / "README.md")
+
+    def check_row(text):
+        row = next((ln for ln in text.splitlines() if ln.startswith("| `skip_qc` |")), "")
+        assert row, "README config table missing skip_qc row"
+        assert "fastqc" in row.lower(), row
+        assert "skip_fastqc" in row, row
+        assert re.search(r"fastqc-only|only gates (?:fastqc|the same)", row, re.I), row
+
+    check_row(readme)
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `skip_qc` |"))
+    old_row = ("| `skip_qc` | false | bool; skip this step (only its own producers are gated; "
+               "downstream report consumers stay schedulable with surviving inputs) |")
+    assert old_row != cur_row
+    _assert_rejected(check_row, readme.replace(cur_row, old_row, 1))
+
+    base, _ = H.plan_dry_run()
+    sq, _ = H.plan_dry_run(["--arg", "skip_qc=true"])
+    sf, _ = H.plan_dry_run(["--arg", "skip_fastqc=true"])
+
+    def fields_map(plan):
+        return {
+            n: {f: r.get(f) for f in ("status", "command", "inputs_expanded", "outputs_expanded")}
+            for n, r in H.rule_map(plan).items()
+        }
+
+    bm, qm, fm = fields_map(base), fields_map(sq), fields_map(sf)
+    base_fastqc = [n for n in bm if n.startswith("qc::fastqc_library_")]
+    assert len(base_fastqc) == 4, base_fastqc
+    # skip_qc and skip_fastqc are identical for compute; only the summary
+    # config string differs.
+    for n in sorted(set(qm) | set(fm)):
+        if n == "report::multiqc_workflow_summary":
+            q, f = qm[n], fm[n]
+            assert q["status"] == f["status"] == "run"
+            assert q["inputs_expanded"] == f["inputs_expanded"]
+            assert q["outputs_expanded"] == f["outputs_expanded"]
+            assert "skip_qc=true" in q["command"] and "skip_fastqc=true" in f["command"]
+        else:
+            assert qm[n] == fm[n], (n, qm[n], fm[n])
+    changed = [n for n in sorted(set(bm) | set(qm)) if bm.get(n) != qm.get(n)]
+    assert set(changed) == set(base_fastqc) | {"report::multiqc_workflow_summary"}, changed
+    for n in base_fastqc:
+        assert qm[n]["status"] == "skip", (n, qm[n]["status"])
+    for n in ("qc::trimgalore_library_Lb_S1_REP1", "filter::preseq_S1_REP1",
+              "filter::phantompeakqualtools_S1_REP1",
+              "tracks::deeptools_plotfingerprint_S1_REP1",
+              "align::bwa_mem_library_Lb_S1_REP1", "report::multiqc"):
+        assert qm[n]["status"] == "run" and qm[n] == bm[n], n
+
+
+@test
+def module_comments_have_no_internal_runtime_markers():
+    marker_re = re.compile(
+        r"(?i)\blive\b|\blive-caught\b|\bhost\b|\bcontainer\b|\bdocker\b|\bubuntu\b|"
+        r"\bregistry\b|\bbiocontainers?\b|\bcgroup\b|\bstaged\b|\bHPC label\b|"
+        r"\b3\.7G\b|mapped user"
+    )
+
+    def check(module_texts):
+        bad = []
+        for name, text in sorted(module_texts.items()):
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("#") and marker_re.search(line):
+                    bad.append("%s:%d: %s" % (name, lineno, line.strip()))
+        assert not bad, "internal runtime comments remain:\n" + "\n".join(bad)
+
+    modules = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((H.ROOT / "modules").glob("*.oxoflow"))
+    }
+    assert len(modules) >= 10, len(modules)
+    check(modules)
+    bad = dict(modules)
+    bad["alignment.oxoflow"] += "\n# (live: exit 137 on a 3.7G box).\n"
+    _assert_rejected(check, bad)
+    bad2 = dict(modules)
+    bad2["peaks.oxoflow"] += (
+        "\n# nf-core/ubuntu was retired from Docker Hub (live: registry 'denied' on pull).\n"
+    )
+    _assert_rejected(check, bad2)
+
+
+@test
+def metadata_sync_helper_path_and_json_edges():
+    script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+    def run_sync(args=(), cwd=None):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            cwd=str(cwd) if cwd is not None else str(H.ROOT),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def write_workflow(path, meta_value, pair_ids=("S1",),
+                       pairs=(("S1", "S1", ""),), quote='"', comment=""):
+        q = quote
+        pair_text = ""
+        for pid, exp, ctl in pairs:
+            pair_text += (
+                "[[pairs]]\npair_id = %s%s%s\nexperiment = %s%s%s\n"
+                % (q, pid, q, q, exp, q)
+            )
+            if ctl:
+                pair_text += "control = %s%s%s\n" % (q, ctl, q)
+            pair_text += "\n"
+        path.write_text(
+            "[workflow]\nmetadata_file = %s%s%s%s\n"
+            "[config]\nmetadata_file = %s%s%s\n"
+            "pair_ids = [%s]\n%s"
+            % (q, meta_value, q, comment, q, meta_value, q,
+               ", ".join("%s%s%s" % (q, p, q) for p in pair_ids),
+               pair_text),
+            encoding="utf-8",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-sync-") as tmp:
+        # Default workflow still passes when invoked from an unrelated cwd.
+        proc = run_sync(cwd=tmp)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        # Explicit relative argv resolves against CWD (not repo ROOT).
+        case = Path(tmp) / "case"
+        case.mkdir()
+        (case / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
+        write_workflow(case / "main.oxoflow", "meta.tsv")
+        other = Path(tmp) / "other"
+        other.mkdir()
+        proc = run_sync(["../case/main.oxoflow"], cwd=other)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        # Single-quoted TOML literal values and inline comments are supported.
+        single = Path(tmp) / "single"
+        single.mkdir()
+        (single / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
+        wf_single = single / "main.oxoflow"
+        write_workflow(wf_single, "meta.tsv", quote="'", comment="  # literal string")
+        proc = run_sync([str(wf_single)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        wf_single.write_text(
+            "[workflow]\nmetadata_file = 'meta.tsv'\n"
+            "[config]\nmetadata_file = 'drift.tsv'\npair_ids = [\"S1\"]\n"
+            "[[pairs]]\npair_id = \"S1\"\nexperiment = \"S1\"\n",
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_single)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "differ" in proc.stderr, proc.stderr
+
+        # Missing workflow / malformed value / missing table fail cleanly.
+        proc = run_sync(["does-not-exist.oxoflow"], cwd=tmp)
+        assert proc.returncode != 0 and "workflow file does not exist" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        unquoted = Path(tmp) / "unquoted"
+        unquoted.mkdir()
+        wf_unquoted = unquoted / "main.oxoflow"
+        wf_unquoted.write_text(
+            "[workflow]\nmetadata_file = meta.tsv\n[config]\nmetadata_file = meta.tsv\n",
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_unquoted)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "failed to parse workflow file" in proc.stderr, proc.stderr
+        assert "TOML parse error" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        missing_meta = Path(tmp) / "missingmeta"
+        missing_meta.mkdir()
+        wf_missing = missing_meta / "main.oxoflow"
+        write_workflow(wf_missing, "absent.tsv")
+        proc = run_sync([str(wf_missing)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "metadata_file does not exist" in proc.stderr, proc.stderr
+        (missing_meta / "absent.tsv").write_text("sample\nS1\n", encoding="utf-8")
+        proc = run_sync([str(wf_missing)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "no `antibody` column/key" in proc.stderr, proc.stderr
+
+        # JSON must be a non-empty list of objects with sample + antibody keys,
+        # matching metadata_antibodies.py and the engine loader.
+        jcase = Path(tmp) / "json"
+        jcase.mkdir()
+        wf_json = jcase / "main.oxoflow"
+        write_workflow(wf_json, "meta.json")
+
+        def run_json(payload):
+            (jcase / "meta.json").write_text(payload, encoding="utf-8")
+            return run_sync([str(wf_json)], cwd=H.ROOT)
+
+        proc = run_json('[{"sample": "S1", "antibody": "H3K4me3"}]')
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        for payload, needle in (
+            ('{"sample": "S1", "antibody": "H3K4me3"}', "must be a list of objects"),
+            ('["antibody"]', "is not an object"),
+            ('["bad", {"sample": "S1", "antibody": "H3K4me3"}]', "is not an object"),
+            ('[{"antibody": "H3K4me3"}]', "missing or empty `sample` key"),
+            ('[{"sample": "S1"}]', "no `antibody` column/key"),
+            ('[{"sample": "S1", "antibody": "H3K4me3"}, {"sample": "S1"}]',
+             "duplicate sample id"),
+            ('[{"sample": "S2", "antibody": "H3K4me3"}]',
+             "extra [S2]"),
+            ('[]', "is empty"),
+            ('{bad json', "cannot read/parse JSON"),
+        ):
+            proc = run_json(payload)
+            assert proc.returncode != 0, payload
+            assert needle in proc.stderr, (payload, proc.stderr)
+            assert "Traceback" not in proc.stderr, (payload, proc.stderr)
+        for payload, needle in (
+            ('[{"sample": "S1", "antibody": "\\ud800"}]', "surrogate"),
+            ('[{"sample": "\\udfff", "antibody": "H3K4me3"}]', "surrogate"),
+            ('[{"sample": "S1", "antibody": "H3K4me3", "\\ud800": "x"}]',
+             "surrogate"),
+            ('[{"sample": "S1", "antibody": "H3K4me3", '
+             '"meta": ["\\ud800"]}]', "surrogate"),
+            ('[{"sample": "S1", "antibody": "H3K4me3", "\\ud800": "a", '
+             '"\\ud800": "b"}]', "duplicate key"),
+        ):
+            proc = run_json(payload)
+            assert proc.returncode != 0, payload
+            assert needle in proc.stderr, (payload, proc.stderr)
+            assert "Traceback" not in proc.stderr, (payload, proc.stderr)
+
+
+@test
+def metadata_sync_roster_delimiter_and_utf8_guard():
+    script = H.ROOT / "scripts" / "check_metadata_sync.py"
+    antibodies_py = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+    def run_sync(args=(), cwd=None):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            cwd=str(cwd) if cwd is not None else str(H.ROOT),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def write_workflow(path, meta_name, pair_ids, pairs):
+        pair_text = ""
+        for pid, exp, ctl in pairs:
+            pair_text += '[[pairs]]\npair_id = "%s"\nexperiment = "%s"\n' % (pid, exp)
+            if ctl:
+                pair_text += 'control = "%s"\n' % ctl
+            pair_text += "\n"
+        path.write_text(
+            '[workflow]\nmetadata_file = "%s"\n'
+            '[config]\nmetadata_file = "%s"\npair_ids = [%s]\n%s'
+            % (meta_name, meta_name,
+               ", ".join('"%s"' % p for p in pair_ids), pair_text),
+            encoding="utf-8",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-sync-roster-") as tmp:
+        root = Path(tmp)
+        pairs = [("IP1", "IP1", "CTRL1"), ("CTRL1", "CTRL1", "")]
+        wf = root / "main.oxoflow"
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        meta = root / "samples.tsv"
+
+        meta.write_text("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n", encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "cover 2 workflow pairs" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+
+        # Quickstart cohort + shipped fixture metadata: fail on missing/extra rows
+        # (the engine emits META-009/META-011 warnings in this state).
+        meta.write_text((H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "uncovered [" in proc.stderr and "extra [" in proc.stderr, proc.stderr
+        assert "IP1" in proc.stderr and "CTRL1" in proc.stderr and "S1_REP1" in proc.stderr, proc.stderr
+
+        for content, needle in (
+            ("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\nEXTRA\t\n", "extra [EXTRA]"),
+            ("sample\tantibody\nIP1\tH3K4me3\n", "uncovered ["),
+            ("sample\tantibody\nIP1\tH3K4me3\nIP1\tH3K4me3\nCTRL1\t\n",
+             "duplicate sample id"),
+        ):
+            meta.write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0 and needle in proc.stderr, (content, proc.stderr)
+            if needle == "uncovered [":
+                assert "CTRL1" in proc.stderr, proc.stderr
+
+        # Delimiter selection matches metadata_antibodies.py: suffix first, so a
+        # .tsv with a comma header and a .csv with a tab header both fail.
+        for fname, bad_content, good_content in (
+            ("samples.tsv", "sample,antibody\nIP1,H3K4me3\nCTRL1,\n",
+             "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n"),
+            ("samples.csv", "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n",
+             "sample,antibody\nIP1,H3K4me3\nCTRL1,\n"),
+        ):
+            write_workflow(wf, fname, ["IP1", "CTRL1"], pairs)
+            bad = root / ("bad_" + fname)
+            bad.write_text(bad_content, encoding="utf-8")
+            # Put the bad file under the expected name for the helper.
+            (root / fname).write_text(bad_content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0 and "no `antibody` column/key" in proc.stderr, (
+                fname, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode != 0 and "no 'antibody' header column" in ab.stderr, (
+                fname, ab.stdout, ab.stderr
+            )
+            (root / fname).write_text(good_content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode == 0 and "OK:" in proc.stdout, (
+                fname, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (
+                fname, ab.stdout, ab.stderr
+            )
+
+        # Engine-parity comment/blank handling: empty lines and lines starting
+        # exactly with '#' are ignored by the engine and both helpers.
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        meta.write_bytes(
+            b"\n# cohort\nsample\tantibody\n# note\nIP1\tH3K4me3\n\nCTRL1\t\"\"\n"
+        )
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        # Indented comments / whitespace-only lines are records to the engine
+        # and must not be silently accepted by either helper.
+        for name, content in (
+            ("indented.tsv", "  # note\nsample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"),
+            ("spaceblank.tsv", "   \nsample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"),
+        ):
+            write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+            (root / "samples.tsv").write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0, (name, content, proc.stdout, proc.stderr)
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / "samples.tsv")],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode != 0, (name, ab.stdout, ab.stderr)
+
+        # Extension dispatch is case-sensitive like the engine: .tsv/.txt/none
+        # are tab, .csv is comma, unknown extensions are unsupported.
+        tab_ok = "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"
+        comma_ok = "sample,antibody\nIP1,H3K4me3\nCTRL1,\"\"\n"
+        for fname, content, should_pass in (
+            ("samples", tab_ok, True),
+            ("samples", comma_ok, False),
+            ("samples.txt", tab_ok, True),
+            ("samples.txt", comma_ok, False),
+            ("samples.csv", comma_ok, True),
+            ("samples.csv", tab_ok, False),
+            ("samples.dat", tab_ok, False),
+            ("samples.TSV", tab_ok, False),
+        ):
+            wf_ext = root / "ext.oxoflow"
+            write_workflow(wf_ext, fname, ["IP1", "CTRL1"], pairs)
+            (root / fname).write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf_ext)], cwd=H.ROOT)
+            assert (proc.returncode == 0) == should_pass, (
+                fname, should_pass, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert (ab.returncode == 0) == should_pass, (
+                fname, should_pass, ab.stdout, ab.stderr
+            )
+
+        # Engine pair-coverage lookup: pair PAIR1 (experiment IP1, control
+        # CTRL1) is covered by its pair_id row OR by IP1 + CTRL1 rows; both
+        # are accepted, while missing control or extra ids fail closed.
+        wf_cov = root / "cov.oxoflow"
+        cov_pairs = [("PAIR1", "IP1", "CTRL1"), ("CTRL1", "CTRL1", "")]
+        write_workflow(wf_cov, "samples.tsv", ["PAIR1", "CTRL1"], cov_pairs)
+        for label, content, should_pass in (
+            ("IP1+CTRL1", "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("PAIR1+CTRL1", "sample\tantibody\nPAIR1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("PAIR1+IP1+CTRL1",
+             "sample\tantibody\nPAIR1\tH3K4me3\nIP1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("IP1 only", "sample\tantibody\nIP1\tH3K4me3\n", False),
+            ("PAIR1+IP1 no CTRL",
+             "sample\tantibody\nPAIR1\tH3K4me3\nIP1\tH3K4me3\n", False),
+            ("extra X",
+             "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\nX\tH3K4me3\n", False),
+        ):
+            (root / "samples.tsv").write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf_cov)], cwd=H.ROOT)
+            assert (proc.returncode == 0) == should_pass, (
+                label, should_pass, proc.stdout, proc.stderr
+            )
+
+        # Invalid UTF-8 must fail with an actionable ERROR, not a traceback.
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        (root / "samples.tsv").write_bytes(b"sample\tanti\xffbody\nIP1\tH3K4me3\nCTRL1\t\n")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "ERROR: cannot read metadata_file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        (root / "badworkflow.oxoflow").write_bytes(b"[workflow]\nmetadata_file = \"\xff\"\n")
+        proc = run_sync([str(root / "badworkflow.oxoflow")], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "ERROR: cannot read workflow file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+
+        # multi_antibody = true with an antibody column but no non-empty values
+        # fails closed (single-antibody tables may leave controls/values blank).
+        meta.write_text("sample\tantibody\nIP1\t\nCTRL1\t\n", encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        wf_multi = root / "multi.oxoflow"
+        wf_multi.write_text(
+            wf.read_text(encoding="utf-8").replace(
+                "pair_ids = [", "multi_antibody = true\npair_ids = [", 1
+            ),
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_multi)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, proc.stderr
+
+
+@test
+def tool_version_claims_and_divergences_guard():
+    readme = _read(H.ROOT / "README.md")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+    envs = {p.name: _read(p) for p in sorted((H.ROOT / "envs").glob("*.yaml"))}
+
+    def check(readme_text, metadata_obj, env_texts):
+        rn = _norm_ws(readme_text)
+        assert not re.search(r"same tool versions", rn, re.I), "README still claims same tool versions"
+        assert not re.search(r"same tool versions", metadata_obj["description"], re.I), (
+            "metadata description still claims same tool versions"
+        )
+        assert re.search(r"Fidelity", readme_text) and re.search(r"Known divergences", readme_text)
+        for needle in (
+            "Pinned tool versions differ", "bwa 0.7.17", "0.7.18", "samtools 1.17",
+            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 3.5.1", "4.3.3",
+            "cutadapt", "pigz", "samtools=1.10", "ubuntu:20.04", "sed=4.7",
+        ):
+            assert needle.lower() in rn.lower(), needle
+        for name, needles in (
+            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17")),
+            ("bwa-index.yaml", ("bwa=0.7.18",)),
+            ("samtools-1.20.yaml", ("samtools=1.20",)),
+            ("chromap-samtools.yaml", ("samtools=1.20",)),
+            ("samtools-1.17.yaml", ("samtools=1.17",)),
+            ("picard-samtools.yaml", ("samtools=1.17",)),
+            ("bamtools-samtools.yaml", ("samtools=1.17",)),
+            ("pysam.yaml", ("samtools=1.17",)),
+            ("bedtools-samtools.yaml", ("samtools=1.17",)),
+            ("preseq.yaml", ("preseq=3.2.0",)),
+            ("r-ppq.yaml", ("r-base=3.5.1",)),
+            ("trim-galore.yaml", ("trim-galore=0.6.7",)),
+        ):
+            for needle in needles:
+                assert needle in env_texts[name], (name, needle)
+        for row_start, upstream_note in (
+            ("| BWA_MEM |", "upstream 0.7.18 / 1.20"),
+            ("| BAM_SORT_STATS_SAMTOOLS (library", "upstream 1.20"),
+            ("| BAM_MARKDUPLICATES_PICARD", "upstream samtools 1.20"),
+            ("| BAM_FILTER_BAMTOOLS → BAMTOOLS_FILTER", "upstream 1.15.1"),
+            ("| BAM_REMOVE_ORPHANS", "upstream 1.15.1"),
+            ("| PRESEQ_LCEXTRAP", "upstream 3.1.2"),
+            ("| FRIP_SCORE", "upstream 1.15.1"),
+            ("| MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS", "4.3.3"),
+            ("| PHANTOM_PEAK_QUALTOOLS", "r-base not separately pinned"),
+        ):
+            row = next((ln for ln in readme_text.splitlines() if ln.startswith(row_start)), "")
+            assert row and upstream_note in row, (row_start, upstream_note, row[:160])
+        # Wording nit: scripts import four R libraries (+ r-base); PHANTOM is
+        # not a divergence (upstream pins the same phantompeakqualtools=1.2.2).
+        imports = set()
+        for rel in ("scripts/plot_macs3_qc.r", "scripts/plot_homer_annotatepeaks.r"):
+            imports.update(re.findall(
+                r"library\(([A-Za-z0-9_.]+)\)", _read(H.ROOT / rel)
+            ))
+        assert imports == {"optparse", "ggplot2", "reshape2", "scales"}, imports
+        assert "four R packages their scripts import" in rn
+        assert "five R packages" not in rn
+        assert "`PHANTOM_PEAK_QUALTOOLS` installs" not in readme_text
+
+    check(readme, metadata, envs)
+
+    old_readme = readme.replace(
+        "equivalent analysis steps with pinned conda environments",
+        "same tool versions and equivalent analysis steps", 1,
+    )
+    assert old_readme != readme
+    _assert_rejected(check, old_readme, metadata, envs)
+    bad_meta = json.loads(json.dumps(metadata))
+    bad_meta["description"] = bad_meta["description"].replace(
+        "Equivalent analysis steps with pinned conda environments",
+        "Same tool versions and equivalent analysis steps", 1,
+    )
+    assert "Same tool versions" in bad_meta["description"]
+    _assert_rejected(check, readme, bad_meta, envs)
+    bad_envs = dict(envs)
+    bad_envs["preseq.yaml"] = bad_envs["preseq.yaml"].replace("preseq=3.2.0", "preseq=3.1.2")
+    _assert_rejected(check, readme, metadata, bad_envs)
+
+
+@test
+def quickstart_metadata_recipe_and_roster_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_src = _read(H.ROOT / "main.oxoflow")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+
+    def check(readme_text, main_text, metadata_obj):
+        rn = _norm_ws(readme_text)
+        quick = re.search(
+            r"Minimal one-IP-plus-control example:.*?```toml\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert quick, "quickstart TOML example missing"
+        block = quick.group(1)
+        assert "metadata_file = \"/data/project/samples.tsv\"" in block
+        assert block.count("metadata_file = \"/data/project/samples.tsv\"") == 2, block
+        assert "[workflow]" in block and "[config]" in block
+        assert 'pair_ids = ["IP1", "CTRL1"]' in block
+        samples = re.search(
+            r"for\s+this(?:\s+single-antibody)?\s+cohort\):.*?```text\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert samples, "quickstart samples.tsv example missing"
+        slines = [ln for ln in samples.group(1).splitlines() if ln.strip()]
+        assert slines[0].split("\t")[:2] == ["sample", "antibody"], slines
+        assert slines[1].split("\t")[:2] == ["IP1", "H3K4me3"], slines
+        assert slines[2].split("\t")[0] == "CTRL1", slines
+        assert re.search(
+            r"sample metadata table \(`metadata_file`\).*?required for every run",
+            rn, re.I,
+        ), "requirements must state metadata_file is required for every run"
+        row = next((ln for ln in readme_text.splitlines()
+                    if ln.startswith("| `metadata_file` |")), "")
+        assert row and "required for every run" in row.lower(), row
+        assert "multi_antibody=false" in row and "META-009" in row and "META-011" in row
+        assert not re.search(r"inert when", rn, re.I), "README still calls metadata_file inert"
+        assert "without a metadata table" not in rn, "README claims metadata-free single-antibody path"
+        assert not re.search(r"inert when", main_text, re.I), "main.oxoflow still calls metadata_file inert"
+        assert "required for every run" in main_text.lower()
+        assert "without a metadata table" not in main_text
+        assert "a TSV whose" not in main_text
+        reqs = " ".join(metadata_obj["installation"]["requirements"])
+        assert "metadata_file" in reqs and "required for every run" in reqs.lower(), reqs
+        # Engine row misses/extras are warnings (and can drop samples from
+        # multi-antibody grouping); only check_metadata_sync is fail-closed.
+        assert "failing closed when the `antibody` column/key, JSON `sample` key, or required sample rows are missing" not in rn
+        assert "missing/extra sample rows only warn" in rn.lower(), "docs must state engine only warns on row misses"
+        assert "may silently drop" in rn and "check_metadata_sync.py" in rn
+        assert "fail-closed preflight" in rn
+        assert "missing replicate row" in rn and "by itself" in rn
+        assert "missing/empty table" not in rn, "docs must distinguish missing/zero-column tables from row misses"
+        assert "varies with profile resolution" not in rn
+        assert "non-empty `pair_id` and `experiment`" not in rn
+        assert 'experiment = ""' in rn
+        assert "check_metadata_sync.py --profile multi_antibody" in readme_text
+        assert "does not apply profile overrides" in rn
+        assert "NAME.oxoflow" in rn and 'profile_mode = "fill"' in rn
+        assert "duplicate keys" in rn
+        assert "Rows match the `[[pairs]]`" in rn
+        assert "Rows match `pair_ids`/" not in rn
+        assert "strict UTF-8 without BOM" in rn
+        assert "rejects null values" in rn
+        assert "conservative fail-closed subset" in rn
+        assert "TOML 1.0 subset" in rn
+        assert "nesting deeper than 64 levels" in rn
+        assert "floating-point" in rn
+        assert "TOML 1.1/permissive forms" in rn
+        assert "engine is canonical" in rn
+        assert "strict TOML parser parity" not in rn
+        assert "conservative fail-closed subset" in reqs
+        assert "engine is the canonical validator" in reqs
+        cm = _read(H.ROOT / "modules" / "consensus_multi.oxoflow")
+        assert "TSV/CSV" in cm and "JSON" in cm, cm[:600]
+        assert "no-sheet" not in cm and "a TSV whose" not in cm
+
+    check(readme, main_src, metadata)
+
+    old_quick = re.sub(
+        r'\[workflow\]\nmetadata_file = "/data/project/samples\.tsv"\n\n'
+        r'\[config\]', "[config]", readme, count=1,
+    )
+    old_quick = old_quick.replace(
+        '# Mirror [workflow] metadata_file (required even when multi_antibody = false)\n'
+        'metadata_file = "/data/project/samples.tsv"\n', "", 1,
+    )
+    assert old_quick != readme
+    _assert_rejected(check, old_quick, main_src, metadata)
+    bad_readme = readme.replace("required for every run", "inert when multi_antibody = false", 1)
+    _assert_rejected(check, bad_readme, main_src, metadata)
+    bad_main = main_src.replace("Required for EVERY run", "inert when multi_antibody = false", 1)
+    assert bad_main != main_src
+    _assert_rejected(check, readme, bad_main, metadata)
+
+    # Executed quickstart cohort: matching metadata passes sync + dry-run with
+    # zero META warnings; the shipped fixture table is rejected and warns.
+    import shutil
+    with tempfile.TemporaryDirectory(prefix="chip-quickstart-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        for name in ("envs", "profiles"):
+            (ws / name).symlink_to(H.ROOT / name, target_is_directory=True)
+        raw = ws / "test" / "fixtures" / "raw"
+        for pair in ("IP1", "CTRL1"):
+            for read in (1, 2):
+                H.write_fastq_gz(raw / ("%s.Lb_R%d.fastq.gz" % (pair, read)), ["r1", "r2"])
+        (ws / "samples.tsv").write_text(
+            "# cohort\n\nsample\tantibody\n# IP\nIP1\tH3K4me3\n# control\nCTRL1\t\"\"\n",
+            encoding="utf-8",
+        )
+        text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        text = text.replace(
+            'pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]',
+            'pair_ids = ["IP1", "CTRL1"]', 1,
+        )
+        text = text.replace('ip_ids = ["S1_REP1", "S1_REP2"]', 'ip_ids = ["IP1"]', 1)
+        new_pairs = (
+            "# ---------------------------------------------------------------------------\n"
+            "# Sample pairs. pair_id names the sample (meta.id), experiment is the\n"
+            "# ChIP/experiment sample and control the matching input sample.\n"
+            "# ---------------------------------------------------------------------------\n"
+            '[[pairs]]\npair_id = "IP1"\nexperiment = "IP1"\ncontrol = "CTRL1"\n\n'
+            '[[pairs]]\npair_id = "CTRL1"\nexperiment = "CTRL1"\n\n'
+        )
+        text = re.sub(
+            r"# -+\n# Sample pairs\..*?(?=# -+\n# Rule fragments)",
+            new_pairs, text, flags=re.S,
+        )
+        text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', text,
+        )
+        (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        sync = [sys.executable, str(H.ROOT / "scripts" / "check_metadata_sync.py"),
+                "main.oxoflow"]
+        proc = subprocess.run(sync, cwd=str(ws), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        proc = subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+            cwd=str(ws), capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "META-009" not in proc.stderr and "META-011" not in proc.stderr, proc.stderr
+        plan = json.loads(proc.stdout)
+        assert plan.get("missing_inputs") == [], plan.get("missing_inputs")
+
+        (ws / "samples.tsv").write_text(
+            (H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(sync, cwd=str(ws), capture_output=True, text=True, timeout=60)
+        assert proc.returncode != 0 and "does not cover workflow pairs" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        proc = subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+            cwd=str(ws), capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "META-009" in proc.stderr and "META-011" in proc.stderr, proc.stderr
+
+
+def _md_cells(line):
+    s = line.strip()
+    assert s.startswith("|") and s.endswith("|"), line
+    inner = s[1:-1]
+    cells = []
+    cur = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner):
+            cur.append(ch)
+            cur.append(inner[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
+
+def _check_markdown_tables(text):
+    lines = text.splitlines()
+    violations = []
+    tables = 0
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if not in_fence and stripped.startswith("|"):
+            start = i
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                i += 1
+            block = lines[start:i]
+            tables += 1
+            try:
+                rows = [_md_cells(ln) for ln in block]
+            except AssertionError as exc:
+                violations.append("line %d: %s" % (start + 1, exc))
+                continue
+            if len(rows) < 2:
+                violations.append("line %d: table has no separator row" % (start + 1))
+                continue
+            cols = len(rows[0])
+            for offset, row in enumerate(rows):
+                if len(row) != cols:
+                    violations.append(
+                        "line %d: %d cells (expected %d)"
+                        % (start + offset + 1, len(row), cols)
+                    )
+            if not all(
+                re.match(r"^:?-{3,}:?$", cell.replace(" ", ""))
+                for cell in rows[1]
+            ):
+                violations.append("line %d: bad separator row" % (start + 2))
+        else:
+            i += 1
+    if violations:
+        raise AssertionError("markdown table violations:\n" + "\n".join(violations))
+    return tables
+
+
+@test
+def markdown_tables_well_formed_guard():
+    readme = _read(H.ROOT / "README.md")
+    tables = _check_markdown_tables(readme)
+    assert tables >= 5, tables
+    lines = readme.splitlines()
+    bed = [ln for ln in lines if ln.startswith("| BEDTOOLS_GENOMECOV |")]
+    ucsc = [ln for ln in lines if ln.startswith("| UCSC_BEDGRAPHTOBIGWIG |")]
+    assert len(bed) == 1 and len(ucsc) == 1, (bed, ucsc)
+    assert len(_md_cells(bed[0])) == 4, _md_cells(bed[0])
+    assert len(_md_cells(ucsc[0])) == 4, _md_cells(ucsc[0])
+    bad_table = (
+        "| a | b | c | d |\n"
+        "|---|---|---|---|\n"
+        "| x | y | z | w || e | f | g | h |\n"
+    )
+    _assert_rejected(_check_markdown_tables, bad_table)
+    merged = readme.replace(
+        bed[0] + "\n" + ucsc[0] + "\n",
+        bed[0] + "|" + ucsc[0] + "\n",
+        1,
+    )
+    assert merged != readme
+    _assert_rejected(_check_markdown_tables, merged)
+
+
+@test
+def metadata_json_engine_behavior_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-json-parity-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        for name in ("envs", "profiles"):
+            (ws / name).symlink_to(H.ROOT / name, target_is_directory=True)
+        raw = ws / "test" / "fixtures" / "raw"
+        for pair in ("IP1", "CTRL1"):
+            for read in (1, 2):
+                H.write_fastq_gz(raw / ("%s.Lb_R%d.fastq.gz" % (pair, read)),
+                                 ["r1", "r2"])
+        orig_main = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+
+        def write_main(meta_name, missing_experiment=False, empty_experiment_pair=None):
+            text = orig_main
+            text = text.replace(
+                'pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]',
+                'pair_ids = ["IP1", "CTRL1"]', 1,
+            )
+            text = text.replace('ip_ids = ["S1_REP1", "S1_REP2"]', 'ip_ids = ["IP1"]', 1)
+            exp_ip1 = '""' if empty_experiment_pair == "IP1" else '"IP1"'
+            exp_ctrl1 = '""' if empty_experiment_pair == "CTRL1" else '"CTRL1"'
+            ctrl_exp_line = "" if missing_experiment else (
+                "experiment = %s\n" % exp_ctrl1
+            )
+            new_pairs = (
+                "# ---------------------------------------------------------------------------\n"
+                "# Sample pairs.\n"
+                "# ---------------------------------------------------------------------------\n"
+                '[[pairs]]\npair_id = "IP1"\nexperiment = %s\n'
+                'control = "CTRL1"\n\n'
+                '[[pairs]]\npair_id = "CTRL1"\n%s\n'
+                % (exp_ip1, ctrl_exp_line)
+            )
+            text = re.sub(
+                r"# -+\n# Sample pairs\..*?(?=# -+\n# Rule fragments)",
+                new_pairs, text, flags=re.S,
+            )
+            text = re.sub(
+                r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+                'metadata_file = "%s"' % meta_name, text,
+            )
+            (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        sync_cmd = [sys.executable, str(H.ROOT / "scripts" / "check_metadata_sync.py"),
+                    "main.oxoflow"]
+        ab_script = str(H.ROOT / "scripts" / "metadata_antibodies.py")
+
+        def run_sync():
+            return subprocess.run(sync_cmd, cwd=str(ws), capture_output=True,
+                                  text=True, timeout=60)
+
+        def run_ab(path):
+            return subprocess.run(
+                [sys.executable, ab_script, str(path)], cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine():
+            return subprocess.run(
+                [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+                cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        valid = [{"sample": "IP1", "antibody": "H3K4me3"},
+                 {"sample": "CTRL1", "antibody": ""}]
+        write_main("samples.json")
+        json_bytes = json.dumps(valid).encode("utf-8")
+
+        def nested_json(depth):
+            meta = "[" * depth + "1" + "]" * depth
+            return (
+                '[{"sample": "IP1", "antibody": "H3K4me3", "meta": %s},'
+                ' {"sample": "CTRL1", "antibody": ""}]' % meta
+            ).encode("utf-8")
+
+        cases = (
+            ("valid", json_bytes, True, None),
+            ("valid_surrogate_pair_extra",
+             b'[{"sample": "IP1", "antibody": "H3K4me3",'
+             b' "note": "\\ud83d\\ude00"},'
+             b' {"sample": "CTRL1", "antibody": ""}]', True, None),
+            ("nested_json_32", nested_json(32), True, None),
+            ("bom", b"\xef\xbb\xbf" + json_bytes, False, "bom"),
+            ("null_antibody", json.dumps(
+                [{"sample": "IP1", "antibody": "H3K4me3"},
+                 {"sample": "CTRL1", "antibody": None}]).encode(), False, "null"),
+            ("null_extra_field", json.dumps(
+                [{"sample": "IP1", "antibody": "H3K4me3", "note": None},
+                 {"sample": "CTRL1", "antibody": ""}]).encode(), False, "null"),
+            ("nested_null", json.dumps(
+                [{"sample": "IP1", "antibody": "H3K4me3",
+                  "meta": {"note": None}},
+                 {"sample": "CTRL1", "antibody": ""}]).encode(), False, "null"),
+            ("null_sample", json.dumps(
+                [{"sample": None, "antibody": "H3K4me3"}]).encode(), False, "null"),
+            ("duplicate_key",
+             b'[{"sample": "IP1", "sample": "IP1", "antibody": "H3K4me3"},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "duplicate"),
+            ("lone_surrogate_antibody",
+             b'[{"sample": "IP1", "antibody": "\\ud800"},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "surrogate"),
+            ("lone_surrogate_sample",
+             b'[{"sample": "\\ud800", "antibody": "H3K4me3"},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "surrogate"),
+            ("lone_surrogate_nested",
+             b'[{"sample": "IP1", "antibody": "H3K4me3",'
+             b' "meta": {"note": "\\udfff"}},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "surrogate"),
+            ("lone_surrogate_key",
+             b'[{"sample": "IP1", "antibody": "H3K4me3", "\\ud800": "x"},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "surrogate"),
+            ("empty_list", b"[]", False, "empty"),
+            ("deep_json_128", nested_json(128), False, "depth"),
+            ("deep_json_600", nested_json(600), False, "depth"),
+            ("deep_json_1200", nested_json(1200), False, "depth"),
+            ("json_float_overflow",
+             b'[{"sample": "IP1", "antibody": "H3K4me3", "note": 1e400},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "number"),
+            ("json_int_out_of_range",
+             b'[{"sample": "IP1", "antibody": "H3K4me3",'
+             b' "note": 9223372036854775808},'
+             b' {"sample": "CTRL1", "antibody": ""}]', False, "number"),
+        )
+        for label, payload, should_pass, kind in cases:
+            path = ws / "samples.json"
+            path.write_bytes(payload)
+            engine = run_engine()
+            sync = run_sync()
+            ab = run_ab(path)
+            if should_pass:
+                assert engine.returncode == 0, (label, engine.stderr[-1500:])
+                assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+                assert sync.returncode == 0 and "OK:" in sync.stdout, (label, sync.stdout, sync.stderr)
+                assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (label, ab.stdout, ab.stderr)
+            else:
+                assert engine.returncode != 0, (label, engine.stdout[:500])
+                assert sync.returncode != 0, (label, sync.stdout, sync.stderr)
+                assert ab.returncode != 0, (label, ab.stdout, ab.stderr)
+                assert "Traceback" not in sync.stderr, (label, sync.stderr)
+                assert "Traceback" not in ab.stderr, (label, ab.stderr)
+                if kind == "bom":
+                    assert "invalid JSON metadata file" in engine.stderr, engine.stderr[-1200:]
+                    assert "BOM" in sync.stderr and "BOM" in ab.stderr, (sync.stderr, ab.stderr)
+                elif kind == "duplicate":
+                    assert "duplicate key" in engine.stderr and "sample" in engine.stderr, engine.stderr[-1200:]
+                    assert "duplicate key" in sync.stderr and "sample" in sync.stderr, sync.stderr
+                    assert "duplicate key" in ab.stderr and "sample" in ab.stderr, ab.stderr
+                elif kind == "surrogate":
+                    assert "invalid JSON metadata file" in engine.stderr, engine.stderr[-1200:]
+                    assert "surrogate" in sync.stderr, (label, sync.stderr)
+                    assert "surrogate" in ab.stderr, (label, ab.stderr)
+                elif kind == "empty":
+                    assert sync.returncode != 0 and "is empty" in sync.stderr, sync.stderr
+                    assert ab.returncode != 0 and "is empty" in ab.stderr, ab.stderr
+                    assert "validation error" in engine.stderr or "antibody" in engine.stderr, engine.stderr[-1200:]
+                elif kind == "depth":
+                    assert "nesting exceeds helper limit" in sync.stderr, (
+                        label, sync.stderr
+                    )
+                    assert "nesting exceeds helper limit" in ab.stderr, (
+                        label, ab.stderr
+                    )
+                    assert "invalid JSON metadata file" in engine.stderr, (
+                        label, engine.stderr[-1200:]
+                    )
+                elif kind == "number":
+                    assert (
+                        "outside signed 64-bit range" in sync.stderr
+                        or "non-finite JSON number" in sync.stderr
+                    ), (label, sync.stderr)
+                    assert (
+                        "outside signed 64-bit range" in ab.stderr
+                        or "non-finite JSON number" in ab.stderr
+                    ), (label, ab.stderr)
+                    assert "invalid JSON metadata file" in engine.stderr, (
+                        label, engine.stderr[-1200:]
+                    )
+                else:
+                    assert "null" in engine.stderr, engine.stderr[-1200:]
+                    assert "null" in sync.stderr and "null" in ab.stderr, (sync.stderr, ab.stderr)
+
+        # TSV UTF-8 BOM is accepted by engine and both helpers.
+        write_main("samples.tsv")
+        tsv = ws / "samples.tsv"
+        tsv.write_bytes(
+            b"\xef\xbb\xbfsample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"
+        )
+        engine = run_engine()
+        sync = run_sync()
+        ab = run_ab(tsv)
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        assert sync.returncode == 0 and "OK:" in sync.stdout, (sync.stdout, sync.stderr)
+        assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (ab.stdout, ab.stderr)
+
+        # Tabular comments/blank lines are accepted by engine and helpers.
+        tsv.write_text(
+            "\n# cohort\nsample\tantibody\n# note\nIP1\tH3K4me3\n\nCTRL1\t\"\"\n",
+            encoding="utf-8",
+        )
+        engine = run_engine()
+        sync = run_sync()
+        ab = run_ab(tsv)
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        assert sync.returncode == 0 and "OK:" in sync.stdout, (sync.stdout, sync.stderr)
+        assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (ab.stdout, ab.stderr)
+
+        # Unknown extension: engine reports unsupported format; helpers reject.
+        write_main("samples.dat")
+        dat = ws / "samples.dat"
+        dat.write_text("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n", encoding="utf-8")
+        engine = run_engine()
+        sync = run_sync()
+        ab = run_ab(dat)
+        assert engine.returncode != 0 and "unsupported metadata file format" in engine.stderr, (
+            engine.stderr[-1200:]
+        )
+        assert sync.returncode != 0 and "unsupported extension" in sync.stderr, sync.stderr
+        assert ab.returncode != 0 and "unsupported extension" in ab.stderr, ab.stderr
+
+        # Header-only TSV: engine rejects at metadata-column validation; helpers
+        # fail closed too.
+        write_main("samples.tsv")
+        tsv.write_text("sample\tantibody\n", encoding="utf-8")
+        engine = run_engine()
+        sync = run_sync()
+        ab = run_ab(tsv)
+        assert engine.returncode != 0 and (
+            "antibody" in engine.stderr or "validation error" in engine.stderr
+        ), engine.stderr[-1200:]
+        assert sync.returncode != 0, (sync.stdout, sync.stderr)
+        assert ab.returncode != 0, (ab.stdout, ab.stderr)
+
+        # Engine requires an experiment field in every [[pairs]] block; helper
+        # must reject the same malformed workflow.
+        write_main("samples.tsv", missing_experiment=True)
+        engine = run_engine()
+        sync = run_sync()
+        assert engine.returncode != 0 and "experiment" in engine.stderr, engine.stderr[-1200:]
+        assert sync.returncode != 0 and "experiment" in sync.stderr, (sync.stdout, sync.stderr)
+
+        # Engine accepts an empty experiment string (field presence required);
+        # helper must accept both an IP pair and a control-only pair with "".
+        tsv.write_text(
+            "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n", encoding="utf-8"
+        )
+        for pair in ("IP1", "CTRL1"):
+            write_main("samples.tsv", empty_experiment_pair=pair)
+            engine = run_engine()
+            sync = run_sync()
+            assert engine.returncode == 0, (pair, engine.stderr[-1500:])
+            assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+            assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                pair, sync.stdout, sync.stderr
+            )
+
+
+@test
+def metadata_json_antibody_types_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-ab-types-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.json"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        json_path = ws / "samples.json"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+        def write_rows(value):
+            rows = [
+                {"sample": sample, "antibody": (value if idx < 2 else "")}
+                for idx, sample in enumerate(samples)
+            ]
+            json_path.write_text(json.dumps(rows), encoding="utf-8")
+
+        def write_raw_rows(raw_antibody):
+            rows = [
+                '{"sample": "%s", "antibody": %s}'
+                % (sample, raw_antibody if idx < 2 else '""')
+                for idx, sample in enumerate(samples)
+            ]
+            json_path.write_text("[" + ", ".join(rows) + "]", encoding="utf-8")
+
+        def run_sync(args):
+            return subprocess.run(
+                [sys.executable, str(sync_script)] + list(args), cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_ab():
+            return subprocess.run(
+                [sys.executable, str(ab_script), str(json_path)], cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(profile="multi_antibody"):
+            cmd = [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        def consensus_paths(proc):
+            plan = json.loads(proc.stdout)
+            paths = set()
+            for rule in plan["plan"]:
+                match = re.search(
+                    r"CONS=results/.*/consensus/([^\n]+)", rule.get("command", "")
+                )
+                if match:
+                    paths.add(match.group(1))
+            return paths
+
+        # Engine-observed scalar formatting: booleans are lowercase
+        # true/false and integers are decimal, matching both helpers.
+        scalars = (
+            (True, "true"),
+            (False, "false"),
+            (123, "123"),
+            (0, "0"),
+            (-5, "-5"),
+        )
+        for value, expected in scalars:
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode == 0 and ab.stdout.strip() == expected, (
+                value, ab.stdout, ab.stderr
+            )
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                value, sync.stdout, sync.stderr
+            )
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+            assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+            paths = consensus_paths(engine)
+            assert expected in paths, (value, expected, sorted(paths)[:5])
+
+        # JSON floats are accepted by the engine but rejected conservatively
+        # by both helpers (engine float text formatting can differ from
+        # Python, e.g. 9.999999999999999e20; canonical validation is engine).
+        for value in (1.5, 0.0, -0.0, 1e-5, 1e20, 9.999999999999999e20,
+                      1.2345678901234567):
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr
+            )
+            assert "floating-point" in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode != 0 and "antibody" in sync.stderr, (
+                value, sync.stdout, sync.stderr
+            )
+            assert "floating-point" in sync.stderr, (value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+            assert consensus_paths(engine), value
+
+        # Raw JSON -0 is float-like in the engine (-0.0), not integer 0;
+        # helpers reject it consistently with other JSON floats.
+        write_raw_rows("-0")
+        ab = run_ab()
+        assert ab.returncode != 0 and "antibody" in ab.stderr, (
+            ab.stdout, ab.stderr
+        )
+        assert "floating-point" in ab.stderr, ab.stderr
+        assert "Traceback" not in ab.stderr, ab.stderr
+        sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+        assert sync.returncode != 0 and "antibody" in sync.stderr, (
+            sync.stdout, sync.stderr
+        )
+        assert "floating-point" in sync.stderr, sync.stderr
+        assert "Traceback" not in sync.stderr, sync.stderr
+        engine = run_engine()
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        paths = consensus_paths(engine)
+        assert "-0.0" in paths, sorted(paths)[:5]
+
+        # Arrays/objects (including empty []) are rejected cleanly by both
+        # helpers; the engine rejects them in multi-antibody planning too.
+        for value, kind in (([], "array"), (["x"], "array"),
+                            ({}, "object"), ({"k": "v"}, "object")):
+            write_rows(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr
+            )
+            assert kind in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+            assert sync.returncode != 0 and "antibody" in sync.stderr, (
+                value, sync.stdout, sync.stderr
+            )
+            assert kind in sync.stderr, (value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode != 0 and (
+                "validation error" in engine.stderr
+                or "safe default character set" in engine.stderr
+                or "Wildcard 'antibody'" in engine.stderr
+            ), (value, engine.stderr[-1500:])
+
+
+@test
+def metadata_profile_preflight_and_engine_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-profile-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        other = Path(tmp) / "other"
+        (other / "profiles").mkdir(parents=True)
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', text,
+        )
+        (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+        base_main_text = text
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        table = ws / "samples.tsv"
+        table.write_text(
+            "sample\tantibody\n"
+            + "".join('%s\t""\n' % sample for sample in samples),
+            encoding="utf-8",
+        )
+        script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def run_sync(args, cwd=None):
+            return subprocess.run(
+                [sys.executable, str(script)] + list(args),
+                cwd=str(cwd if cwd is not None else ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(workflow_arg="main.oxoflow", profile=None, cwd=None):
+            cmd = [H.OXO, "dry-run", workflow_arg, "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(cwd if cwd is not None else ws),
+                capture_output=True, text=True, timeout=180,
+            )
+
+        def run_multi_profile_engine(cwd=None):
+            return run_engine("main.oxoflow", "multi_antibody", cwd)
+
+        def write_main(multi, mode):
+            t = re.sub(
+                r'(?m)^profile_mode = ".*"$',
+                'profile_mode = "%s"' % mode, base_main_text, count=1,
+            )
+            t = re.sub(
+                r'(?m)^multi_antibody = (true|false)$',
+                'multi_antibody = %s' % ("true" if multi else "false"),
+                t, count=1,
+            )
+            (ws / "main.oxoflow").write_text(t, encoding="utf-8")
+
+        def fixture_table():
+            table.write_text(
+                (H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+        def blank_table():
+            table.write_text(
+                "sample\tantibody\n"
+                + "".join('%s\t""\n' % sample for sample in samples),
+                encoding="utf-8",
+            )
+
+        def multi_run_rules(proc):
+            plan = json.loads(proc.stdout)
+            return [
+                r["name"] for r in plan["plan"]
+                if "consensus_multi" in r["name"] and r.get("status") == "run"
+            ]
+
+        # Without --profile the helper only sees workflow multi_antibody=false
+        # (single-antibody blank antibody values are allowed).
+        proc = run_sync(["main.oxoflow"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        # With the profile the effective toggle is true -> fail closed.
+        proc = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+        assert proc.returncode != 0, proc.stdout
+        assert "no non-empty antibody values" in proc.stderr, proc.stderr
+        assert "via --profile multi_antibody" in proc.stderr, proc.stderr
+        proc = run_sync(["--profile=multi_antibody", "main.oxoflow"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "no-such-profile"])
+        assert proc.returncode != 0 and "not found in profiles/ directory" in proc.stderr, proc.stderr
+
+        # Engine profile dry-run with all-blank antibody values is warning-free
+        # but produces no consensus multi rules/groups (the helper fails closed).
+        engine = run_multi_profile_engine()
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        plan = json.loads(engine.stdout)
+        multi_rules = [
+            r for r in plan["plan"] if "consensus_multi" in r["name"]
+        ]
+        assert multi_rules == [], [r["name"] for r in multi_rules][:5]
+
+        # Non-empty fixture antibodies: helper --profile passes and engine
+        # profile plan includes consensus multi instances.
+        table.write_text(
+            (H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_multi_profile_engine()
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        plan = json.loads(engine.stdout)
+        assert any(
+            r["name"].startswith("consensus::macs3_consensus_multi_")
+            and r.get("status") == "run"
+            for r in plan["plan"]
+        ), [r["name"] for r in plan["plan"] if "consensus" in r["name"]][:10]
+
+        # Engine resolves profiles from the workflow directory, never CWD: a
+        # cwd-side multi_antibody=false profile must not hide the workflow-side
+        # multi_antibody=true profile on an all-blank table.
+        blank_table()
+        write_main(False, "override")
+        (ws / "profiles" / "multi_antibody.toml").write_text(
+            "[config]\nmulti_antibody = true\n", encoding="utf-8"
+        )
+        (other / "profiles" / "multi_antibody.toml").write_text(
+            "[config]\nmulti_antibody = false\n", encoding="utf-8"
+        )
+        wf_abs = str(ws / "main.oxoflow")
+        proc = run_sync([wf_abs, "--profile", "multi_antibody"], cwd=other)
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "via --profile multi_antibody" in proc.stderr, proc.stderr
+        engine = run_engine(wf_abs, "multi_antibody", cwd=other)
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        assert multi_run_rules(engine) == [], multi_run_rules(engine)[:3]
+        fixture_table()
+        proc = run_sync([wf_abs, "--profile", "multi_antibody"], cwd=other)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine(wf_abs, "multi_antibody", cwd=other)
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert multi_run_rules(engine), "engine did not load workflow-side profile"
+
+        # Profile path forms and CWD-only profiles are rejected by engine and
+        # helper alike (engine accepts bare names in workflow profiles/ only).
+        fixture_table()
+        for form in ("profiles/multi_antibody.toml", str(ws / "profiles" / "multi_antibody.toml")):
+            proc = run_sync(["main.oxoflow", "--profile", form])
+            assert proc.returncode != 0 and "not found in profiles/ directory" in proc.stderr, (
+                form, proc.stdout, proc.stderr
+            )
+            engine = run_engine("main.oxoflow", form)
+            assert engine.returncode != 0 and "not found in profiles/ directory" in engine.stderr, (
+                form, engine.stderr[-1000:]
+            )
+        (other / "profiles" / "cwdonly.toml").write_text(
+            "[config]\nmulti_antibody = true\n", encoding="utf-8"
+        )
+        proc = run_sync([wf_abs, "--profile", "cwdonly"], cwd=other)
+        assert proc.returncode != 0 and "not found in profiles/ directory" in proc.stderr, proc.stderr
+        engine = run_engine(wf_abs, "cwdonly", cwd=other)
+        assert engine.returncode != 0 and "not found in profiles/ directory" in engine.stderr, (
+            engine.stderr[-1000:]
+        )
+
+        # Engine-supported .oxoflow profile is accepted; .toml wins if both.
+        blank_table()
+        write_main(False, "override")
+        (ws / "profiles" / "onlyoxo.oxoflow").write_text(
+            "[config]\nmulti_antibody = true\n", encoding="utf-8"
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "onlyoxo"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, proc.stderr
+        engine = run_engine("main.oxoflow", "onlyoxo")
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        assert multi_run_rules(engine) == [], multi_run_rules(engine)[:3]
+        fixture_table()
+        proc = run_sync(["main.oxoflow", "--profile", "onlyoxo"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine("main.oxoflow", "onlyoxo")
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+        # .toml precedence over .oxoflow
+        (ws / "profiles" / "prec.toml").write_text(
+            "[config]\nmulti_antibody = false\n", encoding="utf-8"
+        )
+        (ws / "profiles" / "prec.oxoflow").write_text(
+            "[config]\nmulti_antibody = true\n", encoding="utf-8"
+        )
+        fixture_table()
+        proc = run_sync(["main.oxoflow", "--profile", "prec"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine("main.oxoflow", "prec")
+        assert engine.returncode == 0 and multi_run_rules(engine) == [], multi_run_rules(engine)
+
+        # profile_mode semantics: fill keeps workflow-declared values; override
+        # applies profile values, falling back to workflow when key is absent.
+        (ws / "profiles" / "on.toml").write_text(
+            "[config]\nmulti_antibody = true\n", encoding="utf-8"
+        )
+        (ws / "profiles" / "off.toml").write_text(
+            "[config]\nmulti_antibody = false\n", encoding="utf-8"
+        )
+        (ws / "profiles" / "empty.toml").write_text(
+            "[config]\nmultiple_groups = true\n", encoding="utf-8"
+        )
+        blank_table()
+        write_main(True, "fill")
+        proc = run_sync(["main.oxoflow", "--profile", "off"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "profile_mode=fill keeps workflow-declared keys" in proc.stderr, proc.stderr
+        assert "ignores workflow-declared keys" not in proc.stderr, proc.stderr
+        assert "via --profile off" not in proc.stderr, proc.stderr
+        fixture_table()
+        engine = run_engine("main.oxoflow", "off")
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+        proc = run_sync(["main.oxoflow", "--profile", "off"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        blank_table()
+        write_main(False, "fill")
+        proc = run_sync(["main.oxoflow", "--profile", "on"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        fixture_table()
+        engine = run_engine("main.oxoflow", "on")
+        assert engine.returncode == 0 and multi_run_rules(engine) == [], multi_run_rules(engine)
+        blank_table()
+        write_main(True, "override")
+        proc = run_sync(["main.oxoflow", "--profile", "off"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        fixture_table()
+        engine = run_engine("main.oxoflow", "off")
+        assert engine.returncode == 0 and multi_run_rules(engine) == [], multi_run_rules(engine)
+        blank_table()
+        write_main(True, "override")
+        proc = run_sync(["main.oxoflow", "--profile", "empty"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "has no multi_antibody override" in proc.stderr, proc.stderr
+        fixture_table()
+        engine = run_engine("main.oxoflow", "empty")
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+        # Unparseable profile TOML fails closed in both helper and engine.
+        (ws / "profiles" / "bad.toml").write_text(
+            "[config]\nmulti_antibody = true\nbroken = [\n", encoding="utf-8"
+        )
+        fixture_table()
+        write_main(False, "override")
+        proc = run_sync(["main.oxoflow", "--profile", "bad"])
+        assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, proc.stderr
+        engine = run_engine("main.oxoflow", "bad")
+        assert engine.returncode != 0 and "failed to parse profile" in engine.stderr, (
+            engine.stderr[-1200:]
+        )
+
+
+@test
+def metadata_toml_profile_and_workflow_engine_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-toml-parity-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        table = ws / "samples.tsv"
+        script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def run_sync(args):
+            return subprocess.run(
+                [sys.executable, str(script)] + list(args), cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(workflow_arg="main.oxoflow", profile=None):
+            cmd = [H.OXO, "dry-run", workflow_arg, "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        def write_main(multi, mode, text=None):
+            t = base_text if text is None else text
+            t = re.sub(
+                r'(?m)^profile_mode = ".*"$',
+                'profile_mode = "%s"' % mode, t, count=1,
+            )
+            t = re.sub(
+                r'(?m)^multi_antibody = (true|false)$',
+                'multi_antibody = %s' % ("true" if multi else "false"),
+                t, count=1,
+            )
+            (ws / "main.oxoflow").write_text(t, encoding="utf-8")
+
+        def write_profile(name, content):
+            path = ws / "profiles" / (name + ".toml")
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content, encoding="utf-8")
+
+        def fixture_table():
+            table.write_text(
+                (H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+        def blank_table():
+            table.write_text(
+                "sample\tantibody\n"
+                + "".join('%s\t""\n' % sample for sample in samples),
+                encoding="utf-8",
+            )
+
+        def multi_run_rules(proc):
+            plan = json.loads(proc.stdout)
+            return [
+                r["name"] for r in plan["plan"]
+                if "consensus_multi" in r["name"] and r.get("status") == "run"
+            ]
+
+        # Root dotted keys are valid TOML and the engine applies them.
+        blank_table()
+        write_main(False, "override")
+        write_profile("dotted", "config.multi_antibody = true\n")
+        proc = run_sync(["main.oxoflow", "--profile", "dotted"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "via --profile dotted" in proc.stderr, proc.stderr
+        engine = run_engine(profile="dotted")
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        assert "META-009" not in engine.stderr and "META-011" not in engine.stderr
+        assert multi_run_rules(engine) == [], multi_run_rules(engine)[:3]
+        fixture_table()
+        proc = run_sync(["main.oxoflow", "--profile", "dotted"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine(profile="dotted")
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+        # Reverse direction: workflow true, dotted profile false, blank table.
+        blank_table()
+        write_main(True, "override")
+        write_profile("dotted_off", "config.multi_antibody = false\n")
+        proc = run_sync(["main.oxoflow", "--profile", "dotted_off"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        fixture_table()
+        engine = run_engine(profile="dotted_off")
+        assert engine.returncode == 0 and multi_run_rules(engine) == [], (
+            engine.stderr[-1500:], multi_run_rules(engine)[:3]
+        )
+
+        # Engine-valid profile forms accepted: quoted table headers, BOM,
+        # truthy string/integer values, and a non-table config (ignored).
+        blank_table()
+        write_main(False, "override")
+        enabled_forms = (
+            ("quoted_table", '["config"]\nmulti_antibody = true\n'),
+            ("bom", b"\xef\xbb\xbf[config]\nmulti_antibody = true\n"),
+            ("string_true", '[config]\nmulti_antibody = "true"\n'),
+            ("integer_one", "[config]\nmulti_antibody = 1\n"),
+            ("literal_true", "[config]\nmulti_antibody = 'true'\n"),
+        )
+        for name, content in enabled_forms:
+            write_profile(name, content)
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+                name, proc.stdout, proc.stderr
+            )
+            assert "via --profile %s" % name in proc.stderr, (name, proc.stderr)
+            assert "Traceback" not in proc.stderr, (name, proc.stderr)
+            fixture_table()
+            engine = run_engine(profile=name)
+            assert engine.returncode == 0, (name, engine.stderr[-1500:])
+            assert multi_run_rules(engine), (name, multi_run_rules(engine)[:3])
+            blank_table()
+        write_profile("config_array", "config = [1]\n")
+        fixture_table()
+        proc = run_sync(["main.oxoflow", "--profile", "config_array"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine(profile="config_array")
+        assert engine.returncode == 0 and multi_run_rules(engine) == [], (
+            engine.stderr[-1500:], multi_run_rules(engine)[:3]
+        )
+
+        # Invalid TOML profiles fail cleanly in helper and engine (no crash or
+        # traceback, including out-of-range unicode escapes).
+        fixture_table()
+        write_main(False, "override")
+        invalid_bodies = (
+            ("leading_zero", "x = 01\n"),
+            ("trailing_underscore", "x = 1_\n"),
+            ("signed_radix", "x = +0x1\n"),
+            ("unicode_bare_key", "é = 1\n"),
+            ("invalid_date", "x = 2026-99-99\n"),
+            ("surrogate_escape", 'x = "\\uD800"\n'),
+            ("out_of_range_escape", 'x = "\\U00110000"\n'),
+            ("multiline_bad_escape", 'x = """a\\ b"""\n'),
+        )
+        for label, body in invalid_bodies:
+            name = "bad_" + label
+            write_profile(name, "[config]\nmulti_antibody = true\n" + body)
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode != 0 and "failed to parse profile" in engine.stderr, (
+                label, engine.stderr[-1500:]
+            )
+
+        # Invalid workflow TOML similarly fails cleanly in both.
+        bad_wf = ws / "bad.oxoflow"
+        bad_wf.write_text(
+            '[workflow]\nmetadata_file = "samples.tsv"\n'
+            '[config]\nmetadata_file = "samples.tsv"\nx = "\\U00110000"\n',
+            encoding="utf-8",
+        )
+        proc = run_sync(["bad.oxoflow"])
+        assert proc.returncode != 0 and "failed to parse workflow file" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "Traceback" not in proc.stderr, proc.stderr
+        engine = run_engine("bad.oxoflow")
+        assert engine.returncode != 0 and "parse error" in engine.stderr, engine.stderr[-1500:]
+
+        # Quoted workflow keys: [config] "multi_antibody", [workflow]
+        # "profile_mode", and quoted [[pairs]] keys are all honored.
+        quoted = base_text
+        quoted = quoted.replace('profile_mode = "override"', '"profile_mode" = "override"', 1)
+        quoted = re.sub(
+            r'(?m)^multi_antibody = false$', '"multi_antibody" = true', quoted, count=1
+        )
+        quoted = re.sub(r'(?m)^(pair_id|experiment|control) = ', r'"\1" = ', quoted)
+        assert '"multi_antibody" = true' in quoted and '"pair_id" =' in quoted
+        (ws / "main.oxoflow").write_text(quoted, encoding="utf-8")
+        blank_table()
+        proc = run_sync(["main.oxoflow"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "in workflow [config]" in proc.stderr, proc.stderr
+        fixture_table()
+        proc = run_sync(["main.oxoflow"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        engine = run_engine()
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+        # Quoted profile_mode = "override" selects the profile over workflow
+        # multi_antibody = false.
+        quoted_mode = base_text.replace(
+            'profile_mode = "override"', '"profile_mode" = "override"', 1
+        )
+        (ws / "main.oxoflow").write_text(quoted_mode, encoding="utf-8")
+        write_profile("qmode", "[config]\nmulti_antibody = true\n")
+        blank_table()
+        proc = run_sync(["main.oxoflow", "--profile", "qmode"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "via --profile qmode (override)" in proc.stderr, proc.stderr
+        fixture_table()
+        engine = run_engine(profile="qmode")
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+        # UTF-8 BOM in the workflow is accepted like the engine.
+        bom_main = re.sub(
+            r'(?m)^multi_antibody = false$', "multi_antibody = true", base_text, count=1
+        )
+        (ws / "main.oxoflow").write_bytes(
+            b"\xef\xbb\xbf" + bom_main.encode("utf-8")
+        )
+        blank_table()
+        proc = run_sync(["main.oxoflow"])
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        fixture_table()
+        engine = run_engine()
+        assert engine.returncode == 0 and multi_run_rules(engine), engine.stderr[-1500:]
+
+
+@test
+def metadata_toml_conservative_limits_guard():
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-toml-limits-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        shutil.copyfile(
+            H.ROOT / "test" / "fixtures" / "samples.tsv", ws / "samples.tsv"
+        )
+        script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def run_sync(args):
+            return subprocess.run(
+                [sys.executable, str(script)] + list(args), cwd=str(ws),
+                capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine(profile=None, workflow="main.oxoflow"):
+            cmd = [H.OXO, "dry-run", workflow, "--rerun", "--json"]
+            if profile is not None:
+                cmd += ["--profile", profile]
+            return subprocess.run(
+                cmd, cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        def write_profile(name, content):
+            (ws / "profiles" / (name + ".toml")).write_text(
+                content, encoding="utf-8"
+            )
+
+        def multi_run_rules(proc):
+            plan = json.loads(proc.stdout)
+            return [
+                r["name"] for r in plan["plan"]
+                if "consensus_multi" in r["name"] and r.get("status") == "run"
+            ]
+
+        # Out-of-range TOML integers and non-finite floats fail closed;
+        # boundary int64 values and finite 1e308 are accepted by both.
+        write_profile(
+            "bounds",
+            "[config]\nmulti_antibody = true\n"
+            "x = 9223372036854775807\ny = -9223372036854775808\n"
+            "z = 1e308\n",
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "bounds"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+        engine = run_engine(profile="bounds")
+        assert engine.returncode == 0 and multi_run_rules(engine), (
+            engine.stderr[-1500:]
+        )
+        out_of_range = (
+            ("int_over", "9223372036854775808"),
+            ("hex_over", "0xFFFFFFFFFFFFFFFF"),
+            ("int_under", "-9223372036854775809"),
+            ("int_huge", "9" * 100),
+            ("int_5000_digits", "9" * 5000),
+            ("neg_int_5000_digits", "-" + "9" * 5000),
+            ("float_over", "1e400"),
+        )
+        for label, expr in out_of_range:
+            name = "bad_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\nx = %s\n" % expr
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert (
+                "outside signed 64-bit range" in proc.stderr
+                or "non-finite TOML float" in proc.stderr
+            ), (label, proc.stderr)
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode != 0 and "failed to parse profile" in engine.stderr, (
+                label, engine.stderr[-1500:]
+            )
+
+        # The same >4300-digit integer in a workflow file fails cleanly too
+        # (Python >= 3.11 raises ValueError from int conversion inside tomllib).
+        huge_wf = ws / "huge_int.oxoflow"
+        huge_wf.write_text(
+            base_text + "\n[extra]\nhuge = %s\n" % ("9" * 5000),
+            encoding="utf-8",
+        )
+        proc = run_sync(["huge_int.oxoflow"])
+        assert proc.returncode != 0 and "failed to parse workflow file" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "outside signed 64-bit range" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        engine = run_engine(workflow="huge_int.oxoflow")
+        assert engine.returncode != 0 and "parse error" in engine.stderr, (
+            engine.stderr[-1500:]
+        )
+
+        # Deep TOML nesting: depth 32 accepted by helper and engine; depth
+        # 100 and 1200 rejected cleanly (the latter catches RecursionError).
+        write_profile(
+            "depth32",
+            "[config]\nmulti_antibody = true\nx = %s\n"
+            % ("[" * 32 + "1" + "]" * 32),
+        )
+        proc = run_sync(["main.oxoflow", "--profile", "depth32"])
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+        engine = run_engine(profile="depth32")
+        assert engine.returncode == 0 and multi_run_rules(engine), (
+            engine.stderr[-1500:]
+        )
+        for depth in (100, 1200):
+            name = "depth%d" % depth
+            write_profile(
+                name,
+                "[config]\nmulti_antibody = true\nx = %s\n"
+                % ("[" * depth + "1" + "]" * depth),
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                depth, proc.stdout, proc.stderr
+            )
+            assert "nesting exceeds helper limit" in proc.stderr, (
+                depth, proc.stderr
+            )
+            assert "Traceback" not in proc.stderr, (depth, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode != 0, (depth, engine.stdout[:500])
+
+        # Engine-accepted TOML 1.1/permissive forms are intentionally
+        # rejected by the conservative TOML 1.0 helper (documented narrower
+        # subset; engine remains canonical).
+        permissive = (
+            ("inline_trailing_comma", "x = { a = 1, }"),
+            ("inline_newline", "x = {\n a = 1 }"),
+            ("esc_e", 'x = "\\e"'),
+            ("esc_x", 'x = "\\x20"'),
+            ("optional_seconds", "x = 07:32"),
+            ("leap_second", "x = 1979-05-27T07:32:60Z"),
+            ("year_zero", "x = 0000-01-01"),
+        )
+        for label, body in permissive:
+            name = "toml11_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\n%s\n" % body
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert "TOML 1.0" in proc.stderr and "engine is canonical" in proc.stderr, (
+                label, proc.stderr
+            )
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode == 0 and multi_run_rules(engine), (
+                label, engine.stderr[-1500:]
+            )
+        for label, body in (("literal_inf", "x = inf"),
+                            ("literal_nan", "x = nan")):
+            name = "toml_nonfinite_" + label
+            write_profile(
+                name, "[config]\nmulti_antibody = true\n%s\n" % body
+            )
+            proc = run_sync(["main.oxoflow", "--profile", name])
+            assert proc.returncode != 0 and "failed to parse profile" in proc.stderr, (
+                label, proc.stdout, proc.stderr
+            )
+            assert "non-finite TOML float" in proc.stderr, (label, proc.stderr)
+            assert "engine is canonical" in proc.stderr, (label, proc.stderr)
+            assert "Traceback" not in proc.stderr, (label, proc.stderr)
+            engine = run_engine(profile=name)
+            assert engine.returncode == 0 and multi_run_rules(engine), (
+                label, engine.stderr[-1500:]
+            )
+
+
+@test
+def metadata_toml_vendored_fallback_guard():
+    code = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import _tomllib as vendored
+root = sys.argv[2]
+main_text = open(root + "/main.oxoflow", encoding="utf-8").read()
+profile_text = open(root + "/profiles/multi_antibody.toml", encoding="utf-8").read()
+main_data = vendored.loads(main_text)
+assert main_data["workflow"]["metadata_file"] == "test/fixtures/samples.tsv"
+assert main_data["workflow"]["profile_mode"] == "override"
+assert main_data["config"]["multi_antibody"] is False
+profile_data = vendored.loads(profile_text)
+assert profile_data["config"]["multi_antibody"] is True
+valid_docs = [
+    main_text,
+    profile_text,
+    '["config"]\nmulti_antibody = true\n',
+    'config.multi_antibody = "true"\n',
+    '[config]\nmulti_antibody = 1\n',
+    "[config]\nmulti_antibody = 'true'\n",
+    'config = [1]\n',
+]
+invalid_docs = [
+    "[config]\nmulti_antibody = true\nx = 01\n",
+    "[config]\nmulti_antibody = true\nx = 1_\n",
+    "[config]\nmulti_antibody = true\nx = +0x1\n",
+    "[config]\nmulti_antibody = true\né = 1\n",
+    "[config]\nmulti_antibody = true\nx = 2026-99-99\n",
+    '[config]\nmulti_antibody = true\nx = "\\uD800"\n',
+    '[config]\nmulti_antibody = true\nx = "\\U00110000"\n',
+    '[config]\nmulti_antibody = true\nx = """a\\ b"""\n',
+]
+try:
+    import tomllib as stdlib_parser
+except ImportError:
+    stdlib_parser = None
+for doc in valid_docs:
+    parsed = vendored.loads(doc)
+    if stdlib_parser is not None:
+        assert parsed == stdlib_parser.loads(doc), doc
+for doc in invalid_docs:
+    try:
+        vendored.loads(doc)
+    except vendored.TOMLDecodeError:
+        pass
+    else:
+        raise AssertionError("vendored parser accepted invalid TOML: %r" % (doc,))
+    if stdlib_parser is not None:
+        try:
+            stdlib_parser.loads(doc)
+        except stdlib_parser.TOMLDecodeError:
+            pass
+        else:
+            raise AssertionError("stdlib parser accepted invalid TOML: %r" % (doc,))
+print("fallback tomllib parity OK")
+'''
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(H.ROOT / "scripts"), str(H.ROOT)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0 and "fallback tomllib parity OK" in proc.stdout, (
+        proc.stdout, proc.stderr
+    )
 
 
 def main():

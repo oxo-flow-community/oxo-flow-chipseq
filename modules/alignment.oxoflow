@@ -52,7 +52,8 @@ fi
 # Resolve the index prefix INSIDE the configured index directory: a
 # tree-wide `find -name "*.amb"` breaks when the fixture index and a
 # freshly built one coexist (two prefixes land in $INDEX -> bwa prints
-# usage). Live-caught on tx-ubuntu 2026-08-27 (make_bwa_index=true).
+# usage), for example with make_bwa_index=true when a freshly built index
+# exists alongside the bundled fixture index.
 INDEX=`find -L "{config.bwa_index}" -maxdepth 1 -name "*.amb" 2>/dev/null | head -1 | sed 's/\\.amb$//'`
 [ -n "$INDEX" ] || { echo "[chipseq] no bwa index (.amb) found under {config.bwa_index}" >&2; exit 1; }
 RG="@RG\\tID:{pair_id}.{library}\\tSM:{pair_id}\\tPL:ILLUMINA\\tLB:{pair_id}.{library}\\tPU:1"
@@ -63,10 +64,9 @@ mkdir -p results/bwa/library
 # -F 0x0100 removes secondary (0x100) alignments; supplementary (0x800)
 # records are kept, matching the upstream nf-core/chipseq BWA_MEM module
 # (a deliberate upstream-fidelity behavior, covered by the stub tests).
-# The filter moves into `samtools view`: the pinned biocontainers image
-# ships a samtools old enough that `sort -F` and `--threads` do not exist
-# (live: 'sort: invalid option -- F'); view -F + sort -@ work on every
-# supported version.
+# The flag filter moves into `samtools view` because `samtools sort` has no
+# flag-filter option; `view -F 0x0100 -b | sort -O BAM -@` works across the
+# supported samtools versions.
 bwa mem $BWA_ARGS -R "$RG" -t {effective_threads} $INDEX "$FQ1" "$FQ2" | samtools view -F 0x0100 -b | samtools sort -O BAM -@ {effective_threads} -T "$SCRATCH/sort" -o "$SCRATCH/{pair_id}.{library}.bam" -
 [ -s "$SCRATCH/{pair_id}.{library}.bam" ] || { echo "[chipseq] bwa_mem produced an empty BAM" >&2; exit 1; }
 mv "$SCRATCH/{pair_id}.{library}.bam" {output[0]}
@@ -199,10 +199,10 @@ fi
 # ext.args/prefix: sort_bam=false and save_unaligned=false (upstream
 # defaults), so samtools view emits the BAM directly and no --un-conc-gz
 # unmapped output is produced. The index is located by `find` over the
-# staged bowtie2 index directory, with the .bt2l fallback for large
+# configured bowtie2 index directory, with the .bt2l fallback for large
 # genomes, exactly as upstream — scoped to {config.bowtie2_index} so a
-# coexisting fixture + freshly built index cannot yield two prefixes
-# (same failure class as the bwa rule, live-caught 2026-08-27).
+# coexisting fixture and freshly built index cannot yield two prefixes
+# (same failure class as the bwa rule).
 INDEX=`find -L "{config.bowtie2_index}" -maxdepth 1 -name "*.rev.1.bt2" 2>/dev/null | head -1 | sed 's/\\.rev.1.bt2$//'`
 [ -z "$INDEX" ] && INDEX=`find -L "{config.bowtie2_index}" -maxdepth 1 -name "*.rev.1.bt2l" 2>/dev/null | head -1 | sed 's/\\.rev.1.bt2l$//'`
 [ -z "$INDEX" ] && echo "Bowtie2 index files not found" 1>&2 && exit 1
@@ -470,9 +470,9 @@ shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/markduplicates.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-# The heap is 80% of the machine's RAM, not of the declared HPC label:
-# the upstream 36G label rendered Xmx28G, which the container cgroup
-# (physical RAM) kills instantly (live: exit 137 on a 3.7G box).
+# The heap is 80% of the memory actually available to the rule
+# ({effective_memory_mb} MB), rather than a fixed fraction of the declared
+# memory request, so a smaller allocation cannot over-commit the JVM.
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
 mkdir -p results/bwa/merged_library/picard_metrics
 rm -f {output[0]} {output[1]}

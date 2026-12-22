@@ -225,7 +225,7 @@ done
 mv "$SCRATCH/multiqc_report.html" "$SCRATCH/multiqc_data" "$SCRATCH/multiqc_plots" results/multiqc/broad_peak/
 """
 when = "config.multi_antibody && !config.narrow_peak && !config.skip_multiqc"
-# Hard (non-optional) rule; see report::multiqc (skip-gated producers live in expand_inputs).
+# Hard (non-optional) rule; see report::multiqc (skip-gated producers are wired in expand_inputs).
 depends_on = [
     "report::multiqc_workflow_summary",
     "qc::fastqc",
@@ -235,7 +235,7 @@ depends_on = [
     "align::idxstats_align",
     # NOT depends_on align::star_align: the STAR branch is gated off on the
     # default path (aligner = "bwa"), and engines that prune downstream of
-    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # when-skipped edges (engine when-skipped edge propagation) would silently drop
     # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
     # not the STAR logs.
     "align::markduplicates",
@@ -332,7 +332,7 @@ depends_on = [
     "align::idxstats_align",
     # NOT depends_on align::star_align: the STAR branch is gated off on the
     # default path (aligner = "bwa"), and engines that prune downstream of
-    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # when-skipped edges (engine when-skipped edge propagation) would silently drop
     # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
     # not the STAR logs.
     "align::markduplicates",

@@ -257,8 +257,7 @@ threads = 1
 memory = "6G"
 
 [rules.environment]
-# nf-core/ubuntu was retired from Docker Hub (live: registry 'denied'
-# on pull); the library base is what the repo uses for shell-only rules.
+# Shell-only rule: minimal coreutils/awk environment (envs/core.yaml).
 conda = "envs/core.yaml"
 
 [[rules]]

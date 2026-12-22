@@ -9,11 +9,24 @@ name = "chipseq"
 version = "2.1.0"
 description = "ChIP-seq peak calling, QC and differential analysis — oxo-flow port of nf-core/chipseq"
 # Per-sample metadata table (the samplesheet analogue, upstream
-# samplesheet.csv): a TSV whose FIRST column is the sample id (matching
-# pair_ids) with an `antibody` column — see test/fixtures/samples.tsv.
-# Required for multi-antibody runs (multi_antibody = true); inert when
-# multi_antibody = false (the single config.antibody path, byte-identical
-# to versions without a metadata table).
+# samplesheet.csv): a metadata table (TSV/CSV with FIRST column sample id +
+# `antibody` column, or JSON list of objects with `sample`/`antibody` keys;
+# TSV/CSV ignore empty lines and lines starting with `#`; JSON is strict
+# UTF-8 without BOM and rejects null values and duplicate keys) — see
+# test/fixtures/samples.tsv. Required for EVERY run, including
+# multi_antibody = false: the engine fails planning on a missing table or
+# missing `antibody` column/key (or JSON `sample` key), while missing/extra
+# rows only warn META-009/META-011 (a missing row can silently drop that
+# sample from multi-antibody grouping); zero-row/empty tables define no
+# antibody row and are rejected by the engine at metadata-column validation
+# and fail-closed by scripts/check_metadata_sync.py. Run that helper for
+# fail-closed pair coverage (pair_id row, or experiment+control rows when
+# pair_id is absent; every [[pairs]] block requires pair_id and experiment
+# fields—experiment may be empty, matching the engine; extra ids outside those
+# keys emit META-011) and pass --profile when the run uses a profile that
+# enables multi_antibody (engine-style bare profile name, fill/override
+# rules). Values are used for grouping only when multi_antibody = true. Keep
+# this path identical to the [config] metadata_file below.
 metadata_file = "test/fixtures/samples.tsv"
 # Only consulted when a --profile is merged: "fill" (default) lets a
 # profile set keys the workflow does not declare; "override" REPLACES
@@ -43,6 +56,9 @@ memory = "6G"
 # --arg library_ids=Lb,Lb2 with raw/S1_REP1.Lb_R1.fastq.gz + raw/S1_REP1.Lb2_R1.fastq.gz.
 library_ids = "Lb"
 fasta = "test/fixtures/references/genome.fa"
+# fai (FASTA index): required on the default path — hard input of
+# align::markduplicates and filter::picard_collectmultiplemetrics; also used
+# by make_star_index. Derive with make_chrom_sizes = true if needed.
 fai = "test/fixtures/references/genome.fa.fai"
 gtf = "test/fixtures/references/genome.gtf"
 gene_bed = "test/fixtures/references/gene.bed"
@@ -50,9 +66,10 @@ chrom_sizes = "test/fixtures/references/chrom.sizes"
 blacklist = "test/fixtures/references/blacklist.bed"
 bwa_index = "test/fixtures/references/bwa_index"
 raw_dir = "test/fixtures/raw"
-# Mirror of [workflow] metadata_file: the multi-antibody IGV rule enumerates
-# the current antibody set from this TSV so stale consensus/ directories from
-# removed samples cannot leak into IGV sessions. Keep both paths in sync.
+# Mirror of [workflow] metadata_file (required for every run; see above): the
+# multi-antibody IGV rule enumerates the current antibody set from this table
+# so stale consensus/ directories from removed samples cannot leak into IGV
+# sessions. Keep both paths in sync (scripts/check_metadata_sync.py).
 metadata_file = "test/fixtures/samples.tsv"
 
 # MACS3 genome size. Empty string = derive from read length via khmer
@@ -78,8 +95,9 @@ min_reps_consensus = 1
 # samples, mirroring the upstream groupTuple(by: antibody) grouping —
 # the antibody values come from the metadata_file's `antibody` column
 # (empty cells = control/input samples, excluded from consensus).
-# Requires metadata_file to be set; pair_ids/ip_ids must list ALL
-# samples (all antibodies' replicates + their controls). The
+# Requires metadata_file to be set and valid for every run; for
+# multi_antibody = true, pair_ids/ip_ids must list ALL samples (all
+# antibodies' replicates + their controls). The
 # multi_antibody = true profile (profiles/multi_antibody.toml) switches
 # the shipped test data to the two-antibody fixture set.
 multi_antibody = false
@@ -125,7 +143,10 @@ broad_cutoff = 0.1
 macs_fdr = 0
 macs_pvalue = 0
 save_macs_pileup = false
-fragment_size = 0
+# Upstream-schema parameter (default 200); no-op in this paired-end-only port
+# (upstream uses it only to extend single-end reads). Echoed only in the
+# MultiQC Workflow Summary.
+fragment_size = 200
 fingerprint_bins = 500000
 multiqc_title = ""
 
@@ -148,6 +169,7 @@ make_chromap_index = false
 
 # Step toggles (mirror the nf-core/chipseq params.skip_* / when gates)
 skip_fastqc = false
+# FastQC-only alias: gates the same qc::fastqc_* producers as skip_fastqc.
 skip_qc = false
 skip_trimming = false
 skip_picard_metrics = false
@@ -187,7 +209,7 @@ pair_id = "C1_REP2"
 experiment = "C1_REP2"
 
 # Second antibody replicate set (S2* = H3K27ac, C2* controls) — gated on
-# config.multi_antibody so the default single-antibody run is byte-identical
+# config.multi_antibody so the default single-antibody run is unchanged
 # (pair-level `when` declares no rule instances while the toggle is false;
 # the multi_antibody profile flips it and replaces pair_ids/ip_ids).
 [[pairs]]
