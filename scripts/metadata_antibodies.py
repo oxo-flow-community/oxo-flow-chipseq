@@ -9,8 +9,9 @@ directories. This helper mirrors the engine's metadata loader:
     holds the antibody value (column position is not fixed);
   - CSV (`.csv`): comma-delimited, same header rule;
   - JSON (`.json`): strict UTF-8 without BOM, list of objects, each with
-    non-empty `sample` and an `antibody` key; null values anywhere and
-    duplicate object keys are rejected (matching the engine's JSON-to-TOML
+    non-empty `sample` and an `antibody` key; null values anywhere, duplicate
+    object keys, non-standard constants, and lone UTF-16 surrogates (escaped
+    or raw) are rejected cleanly (matching the engine's strict JSON-to-TOML
     loader);
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
@@ -122,6 +123,20 @@ def reject_json_nulls(value, where):
             reject_json_nulls(child, "%s[%d]" % (where, item_idx))
 
 
+def reject_json_surrogates(value, where):
+    if isinstance(value, str):
+        for ch in value:
+            if 0xD800 <= ord(ch) <= 0xDFFF:
+                raise ValueError("lone UTF-16 surrogate at %s" % where)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            reject_json_surrogates(key, "%s key" % where)
+            reject_json_surrogates(child, "%s.%s" % (where, key))
+    elif isinstance(value, list):
+        for item_idx, child in enumerate(value):
+            reject_json_surrogates(child, "%s[%d]" % (where, item_idx))
+
+
 def reject_json_constant(name):
     raise ValueError("non-standard JSON constant %s" % name)
 
@@ -130,7 +145,8 @@ def reject_duplicate_json_keys(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate key: %s" % key)
+            safe_key = key.encode("unicode_escape").decode("ascii")
+            raise ValueError("duplicate key: %s" % safe_key)
         result[key] = value
     return result
 
@@ -155,6 +171,7 @@ def read_json(path):
             parse_constant=reject_json_constant,
             object_pairs_hook=reject_duplicate_json_keys,
         )
+        reject_json_surrogates(data, "metadata")
     except ValueError as exc:
         fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
     if not isinstance(data, list):

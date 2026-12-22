@@ -372,7 +372,7 @@ def static_contracts():
         H.ROOT / "scripts" / "multiqc_config_with_library.py",
         H.ROOT / "scripts" / "multiqc_workflow_summary.py",
         H.ROOT / "scripts" / "check_metadata_sync.py",
-    ]:
+    ] + list((H.ROOT / "scripts" / "_tomllib").glob("*.py")):
         ast.parse(p.read_text(encoding="utf-8"), feature_version=(3, 8))
     # MultiQC static config no longer hardcodes the default library suffix;
     # the per-run helper injects the configured single-library cleanup regex.

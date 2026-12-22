@@ -87,8 +87,9 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   with `multi_antibody = false`**: a TSV/CSV with a header row whose first
   column is the sample id and which contains an `antibody` column, or a JSON
   list of objects with `sample` and `antibody` keys (JSON must be strict
-  UTF-8 without BOM, contain no null values, and have no duplicate keys,
-  matching the engine's JSON-to-TOML loader; TSV BOM is accepted). Rows are
+  UTF-8 without BOM, contain no null values or non-standard constants, and
+  have no duplicate keys or lone UTF-16 surrogates, matching the engine's
+  strict JSON-to-TOML loader; TSV BOM is accepted). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
   or by rows for its experiment and control samples when the `pair_id` row
   is absent (a pair without a control needs its experiment row); rows outside
@@ -118,6 +119,11 @@ main.oxoflow` (`env check` verifies backend/spec readiness; it does not build
 envs). For pre-staged/offline hosts create the exact runtime env ahead of
 time with `conda env create -n <yaml-name>-<sha256(envs/<spec>)[:8]> -f
 envs/<spec>`.
+
+**Helper scripts** — `scripts/check_metadata_sync.py` and the IGV/MultiQC
+helpers need Python >= 3.8; strict TOML parsing uses stdlib `tomllib` on
+Python >= 3.11 or the vendored CPython 3.12 `tomllib` package in
+`scripts/_tomllib` on older Python (no third-party install).
 
 ## Usage
 
@@ -674,8 +680,9 @@ column. The port replicates that with the engine's metadata binding:
   CSV and JSON metadata files (extension dispatch is case-sensitive; TSV/CSV
   ignore empty lines and lines starting with `#` and accept a UTF-8 BOM; JSON
   is a list of objects with `sample`/`antibody` keys, strict UTF-8 without
-  BOM, and rejects null values/duplicate keys anywhere, matching the engine's
-  JSON-to-TOML loader). A missing table or missing `antibody` column/key or
+  BOM, and rejects null values, duplicate keys, non-standard constants, and
+  lone UTF-16 surrogates anywhere, matching the engine's strict JSON-to-TOML
+  loader). A missing table or missing `antibody` column/key or
   JSON `sample` key fails planning; zero-row/empty tables define no antibody
   metadata row, so the engine rejects them at metadata-column validation and
   the helper rejects them fail-closed. **Missing/extra sample rows only warn**
@@ -692,12 +699,18 @@ column. The port replicates that with the engine's metadata binding:
   all-empty table with a warning-free plan but produces no consensus groups).
   `--profile NAME` mirrors the engine: only bare names from
   `<workflow_dir>/profiles/NAME.toml` (preferred) or `NAME.oxoflow` are
-  accepted (validated TOML; path/cwd forms rejected); `profile_mode = "fill"`
-  keeps workflow-declared values and `override` applies profile values,
-  falling back to workflow when the profile omits the key. Without
-  `--profile`, the helper reads only the workflow file and does not apply
-  profile overrides (use `--profile multi_antibody` before the profile plan;
-  `metadata_antibodies.py` is the runtime empty-antibody check).
+  accepted (path/cwd forms rejected). Profiles and workflow TOML are parsed
+  strictly with Python's stdlib `tomllib` on Python >= 3.11, or the vendored
+  CPython 3.12 `tomllib` package in `scripts/_tomllib` on older Python (no
+  extra dependency; vendored files keep their MIT/PSF headers). This accepts
+  a UTF-8 BOM and quoted/dotted keys like the engine, rejects invalid TOML,
+  and mirrors the engine's bool coercion for `multi_antibody`;
+  `profile_mode = "fill"` keeps workflow-declared values and `override`
+  applies profile values, falling back to workflow when the profile omits
+  the key. Without `--profile`, the helper reads only the workflow file and
+  does not apply profile overrides (use `--profile multi_antibody` before
+  the profile plan; `metadata_antibodies.py` is the runtime empty-antibody
+  check).
 - `config.multi_antibody = true` — runs `macs3_consensus_multi`,
   `homer_annotate_consensus_multi`, `annotate_boolean_peaks_multi`,
   `subread_featurecounts_multi` and `deseq2_qc_multi` once per distinct
@@ -794,17 +807,22 @@ Workflow Summary, `skip_qc` is documented as the FastQC-only alias of
 2.1.0, the quickstart metadata recipe runs with a clean minimal cohort, and
 module comments contain no internal runtime history. The metadata sync tests
 also cover sample-row coverage, TSV/CSV delimiter agreement with
-`metadata_antibodies.py`, invalid-UTF-8 errors, single-quoted TOML, JSON
-list/sample-key shapes, strict JSON BOM/null/duplicate-key engine parity,
-profile resolution/fill/override/TOML-validation parity, empty/missing
+`metadata_antibodies.py`, invalid-UTF-8 errors, single-quoted, quoted,
+dotted, and BOM TOML handling, strict TOML parser parity including invalid
+numeric/date/escape forms and the vendored fallback, JSON list/sample-key
+shapes, strict JSON BOM/null/duplicate-key/lone-surrogate engine parity,
+profile resolution/fill/override engine parity, empty/missing
 `[[pairs]]` experiment behavior, drift fail-closed behavior, and Markdown
 table structure in this README.
 `test/test_deseq2_r.py` executes `scripts/deseq2_qc.r` with real `Rscript`
 against in-repo R package stubs to exercise VST success, the low-variance
-fallback and degenerate-distance heatmap breaks. The Python tests use the
-standard library only and are AST-checked for Python 3.8 grammar.
+fallback and degenerate-distance heatmap breaks. The Python tests use only
+the standard library and the vendored `scripts/_tomllib` package (no
+third-party dependencies) and are AST-checked for Python 3.8 grammar.
 
-The suite needs `oxo-flow`, `bash`, `python3` and `Rscript`/`R CMD INSTALL`
+The suite needs `oxo-flow`, `bash`, `python3` (>= 3.8; the checker uses
+stdlib `tomllib` on >= 3.11 and the vendored `scripts/_tomllib` fallback on
+older versions) and `Rscript`/`R CMD INSTALL`
 (CI installs `r-base-core`); it runs in temporary directories and does not
 delete pre-existing `results/`. CI pins oxo-flow v0.38.0 with SHA-256
 verification.
