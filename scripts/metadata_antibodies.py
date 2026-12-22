@@ -16,7 +16,8 @@ conservative fail-closed validation:
     container nesting deeper than 64 levels are rejected cleanly (catching
     `RecursionError`). JSON `antibody` values must be strings, booleans
     (formatted lowercase `true`/`false` like the engine), or signed 64-bit
-    integers; JSON floating-point numbers, arrays, and objects are rejected
+    integers; JSON floating-point numbers (including raw `-0`, which the
+    engine treats as float `-0.0`), arrays, and objects are rejected
     conservatively (the engine accepts float antibodies and is canonical for
     their formatting). This is a conservative fail-closed subset; the engine
     is the canonical metadata validator and may accept additional edge forms;
@@ -219,6 +220,14 @@ def json_antibody_text(value, where):
     )
 
 
+def parse_json_integer(token):
+    # Python json decodes raw -0 as int 0, while the engine treats it
+    # as float -0.0; preserve that classification so floats stay rejected.
+    if token == "-0":
+        return -0.0
+    return int(token)
+
+
 def reject_json_constant(name):
     raise ValueError("non-standard JSON constant %s" % name)
 
@@ -251,6 +260,7 @@ def read_json(path):
         data = json.loads(
             text,
             parse_constant=reject_json_constant,
+            parse_int=parse_json_integer,
             object_pairs_hook=reject_duplicate_json_keys,
         )
     except ValueError as exc:

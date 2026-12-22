@@ -2129,6 +2129,14 @@ def metadata_json_antibody_types_guard():
             ]
             json_path.write_text(json.dumps(rows), encoding="utf-8")
 
+        def write_raw_rows(raw_antibody):
+            rows = [
+                '{"sample": "%s", "antibody": %s}'
+                % (sample, raw_antibody if idx < 2 else '""')
+                for idx, sample in enumerate(samples)
+            ]
+            json_path.write_text("[" + ", ".join(rows) + "]", encoding="utf-8")
+
         def run_sync(args):
             return subprocess.run(
                 [sys.executable, str(sync_script)] + list(args), cwd=str(ws),
@@ -2206,6 +2214,26 @@ def metadata_json_antibody_types_guard():
             engine = run_engine()
             assert engine.returncode == 0, (value, engine.stderr[-1500:])
             assert consensus_paths(engine), value
+
+        # Raw JSON -0 is float-like in the engine (-0.0), not integer 0;
+        # helpers reject it consistently with other JSON floats.
+        write_raw_rows("-0")
+        ab = run_ab()
+        assert ab.returncode != 0 and "antibody" in ab.stderr, (
+            ab.stdout, ab.stderr
+        )
+        assert "floating-point" in ab.stderr, ab.stderr
+        assert "Traceback" not in ab.stderr, ab.stderr
+        sync = run_sync(["main.oxoflow", "--profile", "multi_antibody"])
+        assert sync.returncode != 0 and "antibody" in sync.stderr, (
+            sync.stdout, sync.stderr
+        )
+        assert "floating-point" in sync.stderr, sync.stderr
+        assert "Traceback" not in sync.stderr, sync.stderr
+        engine = run_engine()
+        assert engine.returncode == 0, engine.stderr[-1500:]
+        paths = consensus_paths(engine)
+        assert "-0.0" in paths, sorted(paths)[:5]
 
         # Arrays/objects (including empty []) are rejected cleanly by both
         # helpers; the engine rejects them in multi-antibody planning too.
@@ -2771,8 +2799,8 @@ def metadata_toml_conservative_limits_guard():
                 capture_output=True, text=True, timeout=60,
             )
 
-        def run_engine(profile=None):
-            cmd = [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"]
+        def run_engine(profile=None, workflow="main.oxoflow"):
+            cmd = [H.OXO, "dry-run", workflow, "--rerun", "--json"]
             if profile is not None:
                 cmd += ["--profile", profile]
             return subprocess.run(
@@ -2812,6 +2840,8 @@ def metadata_toml_conservative_limits_guard():
             ("hex_over", "0xFFFFFFFFFFFFFFFF"),
             ("int_under", "-9223372036854775809"),
             ("int_huge", "9" * 100),
+            ("int_5000_digits", "9" * 5000),
+            ("neg_int_5000_digits", "-" + "9" * 5000),
             ("float_over", "1e400"),
         )
         for label, expr in out_of_range:
@@ -2832,6 +2862,24 @@ def metadata_toml_conservative_limits_guard():
             assert engine.returncode != 0 and "failed to parse profile" in engine.stderr, (
                 label, engine.stderr[-1500:]
             )
+
+        # The same >4300-digit integer in a workflow file fails cleanly too
+        # (Python >= 3.11 raises ValueError from int conversion inside tomllib).
+        huge_wf = ws / "huge_int.oxoflow"
+        huge_wf.write_text(
+            base_text + "\n[extra]\nhuge = %s\n" % ("9" * 5000),
+            encoding="utf-8",
+        )
+        proc = run_sync(["huge_int.oxoflow"])
+        assert proc.returncode != 0 and "failed to parse workflow file" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        assert "outside signed 64-bit range" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        engine = run_engine(workflow="huge_int.oxoflow")
+        assert engine.returncode != 0 and "parse error" in engine.stderr, (
+            engine.stderr[-1500:]
+        )
 
         # Deep TOML nesting: depth 32 accepted by helper and engine; depth
         # 100 and 1200 rejected cleanly (the latter catches RecursionError).

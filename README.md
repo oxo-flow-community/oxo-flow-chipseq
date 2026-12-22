@@ -91,8 +91,9 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   of the engine loader, rejecting nulls, duplicate keys, non-standard
   constants, lone UTF-16 surrogates, non-finite numbers, integers outside
   signed 64-bit range, nesting deeper than 64 levels, and non-scalar or
-  floating-point `antibody` values (arrays/objects/floats; engine
-  multi-antibody planning also rejects arrays/objects); booleans format
+  floating-point `antibody` values (arrays/objects/JSON floats, including
+  raw `-0`, which the engine treats as float `-0.0`; engine multi-antibody
+  planning also rejects arrays/objects); booleans format
   lowercase `true`/`false` and integers as decimal text, while the engine
   is canonical for float antibodies; TSV BOM is accepted). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
@@ -694,8 +695,9 @@ column. The port replicates that with the engine's metadata binding:
   duplicate keys, non-standard constants, lone UTF-16 surrogates, non-finite
   numbers, integers outside signed 64-bit range, nesting deeper than 64
   levels, and non-scalar or floating-point `antibody` values (arrays/objects
-  including `[]`, and JSON floats; engine multi-antibody planning also
-  rejects arrays/objects, while the engine accepts float antibodies and is
+  including `[]`, and JSON floats including raw `-0`, which the engine
+  treats as float `-0.0`; engine multi-antibody planning also rejects
+  arrays/objects, while the engine accepts float antibodies and is
   canonical for their formatting). `antibody` scalars accept strings,
   booleans formatted lowercase `true`/`false`, and signed 64-bit integers
   formatted as decimal text. The engine is canonical and may accept some

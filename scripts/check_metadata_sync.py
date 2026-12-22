@@ -53,7 +53,8 @@ non-standard constants, lone UTF-16 surrogates, non-finite numbers, integers
 outside signed 64-bit range, and nesting deeper than 64 levels (catching
 `RecursionError` cleanly); JSON `antibody` values must be strings, booleans
 (formatted lowercase `true`/`false` like the engine), or signed 64-bit
-integers; JSON floating-point numbers, arrays, and objects are rejected
+integers; JSON floating-point numbers (including raw `-0`, which the
+engine treats as float `-0.0`), arrays, and objects are rejected
 conservatively (the engine accepts float antibodies and is canonical for
 their formatting). These
 conservative limits can reject some engine-accepted edge forms; the engine
@@ -163,6 +164,13 @@ def load_toml_file(path, label):
             "ERROR: failed to parse %s %s: TOML nesting exceeds helper limit "
             "%d or parser recursion limit (conservative TOML 1.0 subset; "
             "engine is canonical)" % (label, path, MAX_TOML_DEPTH)
+        )
+    except ValueError as exc:
+        raise SystemExit(
+            "ERROR: failed to parse %s %s: TOML integer outside signed "
+            "64-bit range or exceeds the decoder's decimal digit limit "
+            "(helper conservative limit; engine is canonical: %s)"
+            % (label, path, str(exc)[:200])
         )
     try:
         validate_toml_document(data, label)
@@ -504,6 +512,14 @@ def json_antibody_text(value, where):
     )
 
 
+def parse_json_integer(token):
+    # Python json decodes raw -0 as int 0, while the engine treats it
+    # as float -0.0; preserve that classification so floats stay rejected.
+    if token == "-0":
+        return -0.0
+    return int(token)
+
+
 def reject_json_constant(name):
     raise ValueError("non-standard JSON constant %s" % name)
 
@@ -540,6 +556,7 @@ def load_json_metadata(resolved):
         data = json.loads(
             text,
             parse_constant=reject_json_constant,
+            parse_int=parse_json_integer,
             object_pairs_hook=reject_duplicate_json_keys,
         )
     except ValueError as exc:
