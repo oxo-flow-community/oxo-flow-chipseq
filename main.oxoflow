@@ -43,6 +43,9 @@ memory = "6G"
 # --arg library_ids=Lb,Lb2 with raw/S1_REP1.Lb_R1.fastq.gz + raw/S1_REP1.Lb2_R1.fastq.gz.
 library_ids = "Lb"
 fasta = "test/fixtures/references/genome.fa"
+# fai (FASTA index): required on the default path — hard input of
+# align::markduplicates and filter::picard_collectmultiplemetrics; also used
+# by make_star_index. Derive with make_chrom_sizes = true if needed.
 fai = "test/fixtures/references/genome.fa.fai"
 gtf = "test/fixtures/references/genome.gtf"
 gene_bed = "test/fixtures/references/gene.bed"
@@ -125,7 +128,10 @@ broad_cutoff = 0.1
 macs_fdr = 0
 macs_pvalue = 0
 save_macs_pileup = false
-fragment_size = 0
+# Upstream-schema parameter (default 200); no-op in this paired-end-only port
+# (upstream uses it only to extend single-end reads). Echoed only in the
+# MultiQC Workflow Summary.
+fragment_size = 200
 fingerprint_bins = 500000
 multiqc_title = ""
 
@@ -148,6 +154,7 @@ make_chromap_index = false
 
 # Step toggles (mirror the nf-core/chipseq params.skip_* / when gates)
 skip_fastqc = false
+# FastQC-only alias: gates the same qc::fastqc_* producers as skip_fastqc.
 skip_qc = false
 skip_trimming = false
 skip_picard_metrics = false

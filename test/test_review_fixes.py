@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regression tests for the PR #20 review findings (B1/B2 and nits N1-N7).
+"""Regression tests for the PR #20 review findings (B1/B2 and nits N1-N7)
+and PR #23 usability/documentation contract guards.
 
 Executes rendered rule shells with deterministic stubs and exact-argv checks.
 """
@@ -808,6 +809,385 @@ def multiqc_library_clean_config_helper():
         subprocess.run([sys.executable, str(script), "--base", str(base), "--out", str(out3),
                         "--libraries", "u.1"], check=True, capture_output=True, text=True)
         assert r"\.u\.1(?=[._]|$)" in out3.read_text(encoding="utf-8")
+
+
+def _norm_ws(text):
+    return re.sub(r"\s+", " ", text)
+
+
+def _assert_rejected(check, *args):
+    try:
+        check(*args)
+    except AssertionError:
+        return
+    raise AssertionError("guard accepted state that should have been rejected")
+
+
+@test
+def fai_required_on_default_path_docs_and_plan_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_text = _read(H.ROOT / "main.oxoflow")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+
+    def check(readme_text, metadata_obj, main_src):
+        rn = _norm_ws(readme_text)
+        for pat in (
+            r"`?fai`?[^.]{0,100}only (?:needed|required)[^.]{0,100}make_star_index",
+            r"`?fai`?[^.]{0,100}required only[^.]{0,100}make_star_index",
+            r"FASTA index[^.]{0,80}only (?:needed|required)[^.]{0,80}make_star_index",
+        ):
+            assert not re.search(pat, rn, re.I), ("STAR-only fai claim", pat)
+        row = next((ln for ln in readme_text.splitlines() if ln.startswith("| `fai` |")), "")
+        assert row, "README config table missing fai row"
+        assert "required on the default path" in row.lower(), row
+        assert "align::markduplicates" in row and "filter::picard_collectmultiplemetrics" in row, row
+        assert "make_star_index" in row, row
+        assert not re.search(r"only\s+(?:needed|required)|required\s+only", row, re.I), row
+        assert re.search(
+            r"genome FASTA \(`fasta`\)[^.]*FASTA index \(`fai`\)[^.]*required on the default path",
+            rn, re.I,
+        ), "requirements bullet must state fai is required on the default path"
+        assert re.search(r"default `aligner = \"bwa\"`[^.]*`fai`", rn), (
+            "default-path reference keys must include fai"
+        )
+        quick = re.search(
+            r"Minimal one-IP-plus-control example:.*?```toml\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert quick, "quickstart TOML example missing"
+        assert 'fai = "/data/ref/genome.fa.fai"' in quick.group(1), quick.group(1)
+        assert "fai is required on the default path" in quick.group(1).lower(), quick.group(1)
+        mn = _norm_ws(main_src)
+        assert re.search(r"required on the default path.{0,300}fai\s*=", mn, re.I), (
+            "main.oxoflow fai comment must state the default-path requirement"
+        )
+        reqs = metadata_obj["installation"]["requirements"]
+        fai_reqs = [r for r in reqs if "fai" in r]
+        assert len(fai_reqs) == 1, fai_reqs
+        req = _norm_ws(fai_reqs[0])
+        assert "required on the default path" in req.lower(), req
+        assert "make_star_index" in req, req
+        assert not re.search(r"only\s+(?:needed|required)|required\s+only", req, re.I), req
+
+    check(readme, metadata, main_text)
+
+    # Mutations: each historical STAR-only claim must be rejected by the guard.
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `fai` |"))
+    old_row = ('| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index '
+               '(required only with `make_star_index=true`, or derive with `make_chrom_sizes=true`) |')
+    assert old_row != cur_row
+    _assert_rejected(check, readme.replace(cur_row, old_row, 1), metadata, main_text)
+    old_bullet = "- genome FASTA (`fasta`; the FASTA index `fai` is only needed for\n  `make_star_index`)"
+    bad_readme = re.sub(
+        r"- genome FASTA \(`fasta`\) and its FASTA index.*?make_chrom_sizes = true`",
+        old_bullet, readme, count=1, flags=re.S,
+    )
+    assert bad_readme != readme
+    _assert_rejected(check, bad_readme, metadata, main_text)
+    bad_meta = json.loads(json.dumps(metadata))
+    for idx, req in enumerate(bad_meta["installation"]["requirements"]):
+        if "fai" in req:
+            bad_meta["installation"]["requirements"][idx] = (
+                "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)"
+            )
+    _assert_rejected(check, readme, bad_meta, main_text)
+
+    # Execution: the default plan requires fai on the BWA path, and a missing
+    # fai fails the default dry-run instead of planning the Picard rules.
+    plan, _ = H.plan_dry_run()
+    for name in ("align::markduplicates_S1_REP1",
+                 "filter::picard_collectmultiplemetrics_S1_REP1"):
+        rule = H.run_rule(plan, name)
+        assert rule["status"] == "run", (name, rule["status"])
+        assert any(p.endswith("genome.fa.fai") for p in rule["inputs_expanded"]), (
+            name, rule["inputs_expanded"]
+        )
+    missing = "/nonexistent/chipseq-fai-guard/genome.fa.fai"
+    data, proc = H.plan_dry_run(["--arg", "fai=" + missing], allow_rc=(1,))
+    assert proc.returncode != 0, proc.stdout[:1000]
+    assert missing in data.get("missing_inputs", []), data.get("missing_inputs")
+    assert "does not exist" in proc.stderr, proc.stderr[-1000:]
+
+
+@test
+def fragment_size_noop_docs_and_command_usage_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_text = _read(H.ROOT / "main.oxoflow")
+    summary_py = _read(H.ROOT / "scripts" / "multiqc_workflow_summary.py")
+
+    def check(readme_text, main_src, summary_src):
+        m = re.search(r"(?m)^fragment_size\s*=\s*(\d+)\s*$", main_src)
+        assert m and m.group(1) == "200", "main.oxoflow fragment_size default must be 200"
+        row = next(
+            (ln for ln in readme_text.splitlines() if ln.startswith("| `fragment_size` |")),
+            "",
+        )
+        assert row, "README config table missing fragment_size row"
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        assert cells[1] == "200", cells
+        assert re.search(r"\bno-op\b|\bunused\b", row, re.I), row
+        assert "paired-end" in row.lower(), row
+        assert "0 = auto" not in row and "fragment size (bp)" not in row, row
+        assert re.search(
+            r'\(\s*"fragment_size"\s*,\s*"integer"\s*,\s*200\s*\)', summary_src
+        ), "Workflow Summary schema default must match the port default 200"
+        assert re.search(r"`fragment_size` is accepted but unused", readme_text), (
+            "README known divergences must document fragment_size as unused"
+        )
+
+    check(readme, main_text, summary_py)
+
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `fragment_size` |"))
+    old_row = "| `fragment_size` | 0 | int; fragment size (bp); 0 = auto |"
+    assert old_row != cur_row
+    _assert_rejected(
+        check, readme.replace(cur_row, old_row, 1), main_text, summary_py
+    )
+    _assert_rejected(
+        check, readme, main_text.replace("fragment_size = 200", "fragment_size = 0", 1),
+        summary_py,
+    )
+    bad_summary = summary_py.replace(
+        '("fragment_size", "integer", 200)', '("fragment_size", "integer", 0)', 1
+    )
+    assert bad_summary != summary_py
+    _assert_rejected(check, readme, main_text, bad_summary)
+
+    base, _ = H.plan_dry_run()
+    base_rules = H.rule_map(base)
+    frag_rules = sorted(
+        n for n, r in base_rules.items() if "fragment_size" in (r.get("command") or "")
+    )
+    assert frag_rules == ["report::multiqc_workflow_summary"], frag_rules
+    assert "--config fragment_size=200" in base_rules["report::multiqc_workflow_summary"]["command"]
+
+    p300, _ = H.plan_dry_run(["--arg", "fragment_size=300"])
+    r300 = H.rule_map(p300)
+    changed = []
+    for n in sorted(set(base_rules) | set(r300)):
+        a, b = base_rules.get(n), r300.get(n)
+        if a is None or b is None:
+            changed.append((n, ["presence"]))
+            continue
+        fields = [
+            f for f in ("status", "command", "inputs_expanded", "outputs_expanded")
+            if a.get(f) != b.get(f)
+        ]
+        if fields:
+            changed.append((n, fields))
+    assert changed == [("report::multiqc_workflow_summary", ["command"])], changed
+    assert "--config fragment_size=300" in r300["report::multiqc_workflow_summary"]["command"]
+
+    # The Workflow Summary omits the upstream-default 200 and renders an override.
+    script = H.ROOT / "scripts" / "multiqc_workflow_summary.py"
+    with tempfile.TemporaryDirectory(prefix="chip-frag-") as tmp:
+        out200 = Path(tmp) / "out200"
+        subprocess.run(
+            [sys.executable, str(script), "--out-dir", str(out200),
+             "--engine-version", "0.38.0", "--config", "fragment_size=200"],
+            check=True, capture_output=True, text=True,
+        )
+        text200 = (out200 / "workflow_summary_mqc.yaml").read_text(encoding="utf-8")
+        assert "fragment_size" not in text200, text200
+        out300 = Path(tmp) / "out300"
+        subprocess.run(
+            [sys.executable, str(script), "--out-dir", str(out300),
+             "--engine-version", "0.38.0", "--config", "fragment_size=300"],
+            check=True, capture_output=True, text=True,
+        )
+        text300 = (out300 / "workflow_summary_mqc.yaml").read_text(encoding="utf-8")
+        assert "fragment_size" in text300 and "300" in text300, text300
+
+
+@test
+def skip_qc_documented_fastqc_alias_and_plan_contract():
+    readme = _read(H.ROOT / "README.md")
+
+    def check_row(text):
+        row = next((ln for ln in text.splitlines() if ln.startswith("| `skip_qc` |")), "")
+        assert row, "README config table missing skip_qc row"
+        assert "fastqc" in row.lower(), row
+        assert "skip_fastqc" in row, row
+        assert re.search(r"fastqc-only|only gates (?:fastqc|the same)", row, re.I), row
+
+    check_row(readme)
+    cur_row = next(ln for ln in readme.splitlines() if ln.startswith("| `skip_qc` |"))
+    old_row = ("| `skip_qc` | false | bool; skip this step (only its own producers are gated; "
+               "downstream report consumers stay schedulable with surviving inputs) |")
+    assert old_row != cur_row
+    _assert_rejected(check_row, readme.replace(cur_row, old_row, 1))
+
+    base, _ = H.plan_dry_run()
+    sq, _ = H.plan_dry_run(["--arg", "skip_qc=true"])
+    sf, _ = H.plan_dry_run(["--arg", "skip_fastqc=true"])
+
+    def fields_map(plan):
+        return {
+            n: {f: r.get(f) for f in ("status", "command", "inputs_expanded", "outputs_expanded")}
+            for n, r in H.rule_map(plan).items()
+        }
+
+    bm, qm, fm = fields_map(base), fields_map(sq), fields_map(sf)
+    base_fastqc = [n for n in bm if n.startswith("qc::fastqc_library_")]
+    assert len(base_fastqc) == 4, base_fastqc
+    # skip_qc and skip_fastqc are identical for compute; only the summary
+    # config string differs.
+    for n in sorted(set(qm) | set(fm)):
+        if n == "report::multiqc_workflow_summary":
+            q, f = qm[n], fm[n]
+            assert q["status"] == f["status"] == "run"
+            assert q["inputs_expanded"] == f["inputs_expanded"]
+            assert q["outputs_expanded"] == f["outputs_expanded"]
+            assert "skip_qc=true" in q["command"] and "skip_fastqc=true" in f["command"]
+        else:
+            assert qm[n] == fm[n], (n, qm[n], fm[n])
+    changed = [n for n in sorted(set(bm) | set(qm)) if bm.get(n) != qm.get(n)]
+    assert set(changed) == set(base_fastqc) | {"report::multiqc_workflow_summary"}, changed
+    for n in base_fastqc:
+        assert qm[n]["status"] == "skip", (n, qm[n]["status"])
+    for n in ("qc::trimgalore_library_Lb_S1_REP1", "filter::preseq_S1_REP1",
+              "filter::phantompeakqualtools_S1_REP1",
+              "tracks::deeptools_plotfingerprint_S1_REP1",
+              "align::bwa_mem_library_Lb_S1_REP1", "report::multiqc"):
+        assert qm[n]["status"] == "run" and qm[n] == bm[n], n
+
+
+@test
+def module_comments_have_no_internal_runtime_markers():
+    marker_re = re.compile(
+        r"(?i)\blive\b|\blive-caught\b|\bhost\b|\bcontainer\b|\bdocker\b|\bubuntu\b|"
+        r"\bregistry\b|\bbiocontainers?\b|\bcgroup\b|\bstaged\b|\bHPC label\b|"
+        r"\b3\.7G\b|mapped user"
+    )
+
+    def check(module_texts):
+        bad = []
+        for name, text in sorted(module_texts.items()):
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("#") and marker_re.search(line):
+                    bad.append("%s:%d: %s" % (name, lineno, line.strip()))
+        assert not bad, "internal runtime comments remain:\n" + "\n".join(bad)
+
+    modules = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((H.ROOT / "modules").glob("*.oxoflow"))
+    }
+    assert len(modules) >= 10, len(modules)
+    check(modules)
+    bad = dict(modules)
+    bad["alignment.oxoflow"] += "\n# (live: exit 137 on a 3.7G box).\n"
+    _assert_rejected(check, bad)
+    bad2 = dict(modules)
+    bad2["peaks.oxoflow"] += (
+        "\n# nf-core/ubuntu was retired from Docker Hub (live: registry 'denied' on pull).\n"
+    )
+    _assert_rejected(check, bad2)
+
+
+@test
+def metadata_sync_helper_path_and_json_edges():
+    script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+    def run_sync(args=(), cwd=None):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            cwd=str(cwd) if cwd is not None else str(H.ROOT),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-sync-") as tmp:
+        # Default workflow still passes when invoked from an unrelated cwd.
+        proc = run_sync(cwd=tmp)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        # Explicit relative argv resolves against CWD (not repo ROOT).
+        case = Path(tmp) / "case"
+        case.mkdir()
+        (case / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
+        (case / "main.oxoflow").write_text(
+            '[workflow]\nmetadata_file = "meta.tsv"\n'
+            '[config]\nmetadata_file = "meta.tsv"\n',
+            encoding="utf-8",
+        )
+        other = Path(tmp) / "other"
+        other.mkdir()
+        proc = run_sync(["../case/main.oxoflow"], cwd=other)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        # Single-quoted TOML literal values and inline comments are supported.
+        single = Path(tmp) / "single"
+        single.mkdir()
+        (single / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
+        wf_single = single / "main.oxoflow"
+        wf_single.write_text(
+            "[workflow]\nmetadata_file = 'meta.tsv'  # literal string\n"
+            "[config]\nmetadata_file = 'meta.tsv'\n",
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_single)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        wf_single.write_text(
+            "[workflow]\nmetadata_file = 'meta.tsv'\n"
+            "[config]\nmetadata_file = 'drift.tsv'\n",
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_single)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "differ" in proc.stderr, proc.stderr
+
+        # Missing workflow / malformed value / missing table fail cleanly.
+        proc = run_sync(["does-not-exist.oxoflow"], cwd=tmp)
+        assert proc.returncode != 0 and "workflow file does not exist" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        unquoted = Path(tmp) / "unquoted"
+        unquoted.mkdir()
+        wf_unquoted = unquoted / "main.oxoflow"
+        wf_unquoted.write_text(
+            "[workflow]\nmetadata_file = meta.tsv\n[config]\nmetadata_file = meta.tsv\n",
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_unquoted)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "quoted TOML string" in proc.stderr, proc.stderr
+        missing_meta = Path(tmp) / "missingmeta"
+        missing_meta.mkdir()
+        wf_missing = missing_meta / "main.oxoflow"
+        wf_missing.write_text(
+            '[workflow]\nmetadata_file = "absent.tsv"\n'
+            '[config]\nmetadata_file = "absent.tsv"\n',
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_missing)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "metadata_file does not exist" in proc.stderr, proc.stderr
+        (missing_meta / "absent.tsv").write_text("sample\nS1\n", encoding="utf-8")
+        proc = run_sync([str(wf_missing)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "no `antibody` column/key" in proc.stderr, proc.stderr
+
+        # JSON must be a non-empty list of objects, matching metadata_antibodies.py.
+        jcase = Path(tmp) / "json"
+        jcase.mkdir()
+        wf_json = jcase / "main.oxoflow"
+        wf_json.write_text(
+            '[workflow]\nmetadata_file = "meta.json"\n'
+            '[config]\nmetadata_file = "meta.json"\n',
+            encoding="utf-8",
+        )
+
+        def run_json(payload):
+            (jcase / "meta.json").write_text(payload, encoding="utf-8")
+            return run_sync([str(wf_json)], cwd=H.ROOT)
+
+        proc = run_json('[{"sample": "S1", "antibody": "H3K4me3"}]')
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        for payload, needle in (
+            ('{"sample": "S1", "antibody": "H3K4me3"}', "must be a list of objects"),
+            ('["antibody"]', "is not an object"),
+            ('[{"antibody": "H3K4me3"}, "bad"]', "is not an object"),
+            ('[{"sample": "S1"}]', "no `antibody` column/key"),
+            ('[]', "is empty"),
+            ('{bad json', "cannot read/parse JSON"),
+        ):
+            proc = run_json(payload)
+            assert proc.returncode != 0, payload
+            assert needle in proc.stderr, (payload, proc.stderr)
 
 
 def main():

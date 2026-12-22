@@ -145,7 +145,7 @@
     "engine": "oxo-flow >= 0.38.0",
     "toolchain": "conda environments (envs/*.yaml, fully version-pinned); conda or mamba required; oxo-flow auto-creates content-addressed envs on first use; no containers required",
     "requirements": [
-      "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)",
+      "genome FASTA (fasta) and its FASTA index (fai; required on the default path: align::markduplicates and filter::picard_collectmultiplemetrics declare it as a hard input, and make_star_index uses it; derive with make_chrom_sizes=true)",
       "annotation GTF (gtf)",
       "gene-body regions BED, derived upstream via GTF2BED (gene_bed, or derive with make_gene_bed=true)",
       "chromosome sizes file (chrom_sizes, or derive with make_chrom_sizes=true)",

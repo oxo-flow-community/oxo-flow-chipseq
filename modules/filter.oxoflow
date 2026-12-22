@@ -324,13 +324,12 @@ RUN_SPP=$(command -v run_spp.R || true)
 [ -n "$RUN_SPP" ] || { echo "[chipseq] run_spp.R not found in PATH" >&2; exit 1; }
 mkdir -p results/bwa/merged_library/phantompeakqualtools
 rm -f {output[0]} {output[1]} {output[2]}
-# The container's default temp location is not writable by the mapped
-# user (live: 'Fatal error: cannot create R_TempDir') — point R at the
-# per-rule scratch directory (outside the repo tree) instead.
+# Point R at the per-rule scratch directory (outside the repo tree) so its
+# temporary files have a writable, collision-free location.
 # The R code is single-quoted and the script path travels via the
 # environment: TOML's \" is a literal quote character, so a
 # double-quoted R expression with a nested $VAR loses its quotes at
-# the shell layer (live: 'Error: unexpected '/' in "source(/"').
+# the shell layer.
 export RUN_SPP
 Rscript --max-ppsize=500000 -e 'library(caTools); source(Sys.getenv("RUN_SPP"))' -c="{input[0]}" -savp="$SCRATCH/{pair_id}.spp.pdf" -savd="$SCRATCH/{pair_id}.spp.Rdata" -out="$SCRATCH/{pair_id}.spp.out" -p={threads}
 for ext in spp.out spp.pdf spp.Rdata; do

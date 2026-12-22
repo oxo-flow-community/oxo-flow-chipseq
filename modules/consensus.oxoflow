@@ -2,7 +2,7 @@
 # BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2. The upstream
 # subworkflow groups peaks by antibody; this module is the single-antibody
 # path (config.antibody), byte-identical to versions before multi-antibody
-# support. The grouped per-antibody variants live in
+# support. The grouped per-antibody variants are defined in
 # modules/consensus_multi.oxoflow (gated on config.multi_antibody, with the
 # inverse gate on every `when` here). In narrow_peak mode the MACS3_CONSENSUS
 # module switches its merge columns (2-10 instead of 2-9, one column per
@@ -47,7 +47,7 @@ awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' "$OUT/{conf
 Rscript scripts/plot_peak_intersect.r -i "$OUT/{config.antibody}.consensus_peaks.boolean.intersect.txt" -o "$OUT/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf"
 # printf so the file carries a REAL tab: TOML's \\t reaches the shell
 # as a backslash-t and echo prints it literally — igv_files_to_session
-# splits replace_paths.txt on tabs (live: 'not enough values to unpack').
+# splits replace_paths.txt on tabs.
 printf "%s\\t%s\\n" "{config.antibody}.consensus_peaks.bed" "$CONS/{config.antibody}.consensus_peaks.bed" > "$OUT/{config.antibody}.consensus_peaks.antibody.txt"
 for f in {config.antibody}.consensus_peaks.txt {config.antibody}.consensus_peaks.boolean.txt {config.antibody}.consensus_peaks.boolean.intersect.txt {config.antibody}.consensus_peaks.bed {config.antibody}.consensus_peaks.saf {config.antibody}.consensus_peaks.boolean.intersect.plot.pdf {config.antibody}.consensus_peaks.antibody.txt; do
     [ -s "$OUT/$f" ] || { echo "[chipseq] macs3_consensus did not produce $f" >&2; exit 1; }

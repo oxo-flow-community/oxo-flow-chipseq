@@ -64,7 +64,7 @@ awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $4, $1, $2, $3, "+" }' "$OUT/{anti
 Rscript scripts/plot_peak_intersect.r -i "$OUT/{antibody}.consensus_peaks.boolean.intersect.txt" -o "$OUT/{antibody}.consensus_peaks.boolean.intersect.plot.pdf"
 # printf so the file carries a REAL tab: TOML's \\t reaches the shell
 # as a backslash-t and echo prints it literally — igv_files_to_session
-# splits replace_paths.txt on tabs (live: 'not enough values to unpack').
+# splits replace_paths.txt on tabs.
 printf "%s\\t%s\\n" "{antibody}.consensus_peaks.bed" "$CONS/{antibody}.consensus_peaks.bed" > "$OUT/{antibody}.consensus_peaks.antibody.txt"
 for f in {antibody}.consensus_peaks.txt {antibody}.consensus_peaks.boolean.txt {antibody}.consensus_peaks.boolean.intersect.txt {antibody}.consensus_peaks.bed {antibody}.consensus_peaks.saf {antibody}.consensus_peaks.boolean.intersect.plot.pdf {antibody}.consensus_peaks.antibody.txt; do
     [ -s "$OUT/$f" ] || { echo "[chipseq] macs3_consensus_multi did not produce $f" >&2; exit 1; }

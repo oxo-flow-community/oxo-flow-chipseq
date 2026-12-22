@@ -52,8 +52,12 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
 **Reference data you must provide** — set under `[config]` in `main.oxoflow`
 (paths are relative to the run directory):
 
-- genome FASTA (`fasta`; the FASTA index `fai` is only needed for
-  `make_star_index`)
+- genome FASTA (`fasta`) and its FASTA index (`fai`) — **`fai` is required
+  on the default path**: `align::markduplicates` and
+  `filter::picard_collectmultiplemetrics` declare it as a hard input because
+  both pass the reference FASTA to Picard, and `make_star_index` also uses
+  it. Provide it alongside the FASTA or derive it with
+  `make_chrom_sizes = true`
 - annotation GTF (`gtf`)
 - gene-body regions in BED format (`gene_bed` — upstream derives this from
   the GTF; this port takes it pre-built, or generates it with
@@ -140,6 +144,7 @@ them to match your cohort. Minimal one-IP-plus-control example:
 [config]
 raw_dir = "/data/project/reads"
 fasta = "/data/ref/genome.fa"
+# fai is required on the default path (Picard reference rules)
 fai = "/data/ref/genome.fa.fai"
 gtf = "/data/ref/genes.gtf"
 gene_bed = "/data/ref/genes.bed"
@@ -163,9 +168,10 @@ experiment = "CTRL1"
 `pair_ids` must match the `[[pairs]]` entries; `ip_ids` lists experiment
 samples that have a control (control-only rows stay in `pair_ids`/`[[pairs]]`
 but are pruned from the peak-calling DAG). Annotation and reference keys for
-the default `aligner = "bwa"` are `fasta`, `gtf`, `gene_bed`, `chrom_sizes`,
-`blacklist` and `bwa_index` (`fai` is only needed when `make_star_index=true`).
-They can be overridden per run with `--arg`:
+the default `aligner = "bwa"` are `fasta`, `fai`, `gtf`, `gene_bed`,
+`chrom_sizes`, `blacklist` and `bwa_index` (`fai` is a hard input of the
+default-path Picard rules, not just the STAR index builder; derive it with
+`make_chrom_sizes=true` if needed). They can be overridden per run with `--arg`:
 
 ```bash
 oxo-flow dry-run main.oxoflow \
@@ -243,7 +249,7 @@ the multi-antibody section for cohort edits.
 |---|---|---|
 | `library_ids` | "Lb" | comma-separated list (default `Lb`); one entry per sequencing library per pair; read QC/trimming/alignment/QC fan out per library |
 | `fasta` | "test/fixtures/references/genome.fa" | path; genome FASTA |
-| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index (required only with `make_star_index=true`, or derive with `make_chrom_sizes=true`) |
+| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index; **required on the default path** (`align::markduplicates` and `filter::picard_collectmultiplemetrics` declare it as a hard input) and by `make_star_index`; derive with `make_chrom_sizes=true` |
 | `gtf` | "test/fixtures/references/genome.gtf" | path; gene annotation GTF |
 | `gene_bed` | "test/fixtures/references/gene.bed" | path; gene-body regions BED (or derive with `make_gene_bed=true` to `results/genome/gene.bed`) |
 | `chrom_sizes` | "test/fixtures/references/chrom.sizes" | path; chromosome sizes file (or derive with `make_chrom_sizes=true` to `results/genome/chrom.sizes`) |
@@ -303,7 +309,7 @@ the multi-antibody section for cohort edits.
 | `macs_fdr` | 0 | float; MACS3 FDR cutoff (0 = off) |
 | `macs_pvalue` | 0 | float; MACS3 p-value cutoff (0 = off) |
 | `save_macs_pileup` | false | bool; publish `.bdg` pileup files from MACS3 |
-| `fragment_size` | 0 | int; fragment size (bp); 0 = auto |
+| `fragment_size` | 200 | int; **unused no-op in this paired-end-only port** (kept for upstream-schema compatibility; upstream applies it only to single-end read extension, which is not ported). It is echoed in the MultiQC Workflow Summary only and changes no compute command; default 200 matches the upstream schema |
 | `fingerprint_bins` | 500000 | int; deepTools `plotFingerprint --numberOfSamples`/bins |
 | `multiqc_title` | (empty) | string; MultiQC report title |
 | `make_gene_bed` | false | bool; derive `results/genome/gene.bed` from `gtf` |
@@ -315,7 +321,7 @@ the multi-antibody section for cohort edits.
 | key | default | allowed / units / notes |
 |---|---|---|
 | `skip_fastqc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
-| `skip_qc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_qc` | false | bool; FastQC-only alias — gates the same `qc::fastqc_*` producers as `skip_fastqc=true` (upstream 2.1.0 also gates only FastQC despite its schema text); no other QC steps are skipped; downstream report consumers stay schedulable with surviving inputs |
 | `skip_trimming` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
 | `skip_picard_metrics` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
 | `skip_preseq` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
@@ -400,9 +406,10 @@ ported are listed with reasons.
   must never render an empty-sample path such as `.mLb.clN.sorted.bam`).
 - **Reference inputs**: upstream derives references from `--genome`/iGenomes
   (GTF2BED for gene body regions, blacklist check); this port consumes
-  pre-built files (`fasta`, `gtf`, `gene_bed`, `chrom_sizes`, `blacklist`,
-  index prefixes). `blacklist` defaults to a true blacklist BED interpreted
-  with `blacklist_mode = "exclude"`; if you derive upstream's complement with
+  pre-built files (`fasta`, `fai`, `gtf`, `gene_bed`, `chrom_sizes`,
+  `blacklist`, index prefixes). `blacklist` defaults to a true blacklist BED
+  interpreted with `blacklist_mode = "exclude"`; if you derive upstream's
+  complement with
   `make_blacklist_regions`, set `blacklist_mode = "include"` as well so the
   documented path cannot invert filtering. The derivation steps that make
   sense on plain reference files are ported as gated rules — `make_gene_bed`,
@@ -510,6 +517,12 @@ ported are listed with reasons.
   no cutoff argument in this release (it only switches file names, MACS3
   broad args and the consensus merge columns) — the port matches that
   behaviour exactly.
+- **`fragment_size` is accepted but unused**: the port is paired-end only,
+  and upstream 2.1.0 applies `fragment_size` only when extending single-end
+  reads (BEDTOOLS_GENOMECOV `-fs` and deepTools plotFingerprint
+  `--extendReads`). No compute rule consumes it here; it defaults to 200
+  (the upstream schema default) and is forwarded only to the MultiQC
+  Workflow Summary.
 - **BWA supplementary alignments**: `samtools view -F 0x0100` removes
   secondary alignments and keeps supplementary (`0x800`) records, matching
   the upstream nf-core/chipseq 2.1.0 BWA_MEM module; this is intentional
@@ -639,6 +652,11 @@ cover STAR `ext.args` and `--outSAMattrRGline` argv, the two-stage
 selection for Chromap, scratch publishing for sort/reference/consensus rules,
 zero-peak FRiP handling, metadata TSV/CSV/JSON parsing and config/workflow
 drift fail-closed behavior, and library-aware MultiQC config generation.
+Documentation/command-usage guards verify that `fai` is documented as required
+on the default path (and that a missing `fai` fails the default dry-run),
+`fragment_size` is documented as an unused no-op that only reaches the MultiQC
+Workflow Summary, `skip_qc` is documented as the FastQC-only alias of
+`skip_fastqc`, and module comments contain no internal runtime history.
 `test/test_deseq2_r.py` executes `scripts/deseq2_qc.r` with real `Rscript`
 against in-repo R package stubs to exercise VST success, the low-variance
 fallback and degenerate-distance heatmap breaks. The Python tests use the

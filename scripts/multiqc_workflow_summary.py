@@ -34,7 +34,7 @@ def groovy_to_string(value):
 # port exposes in its [config] are listed; port-only keys live in "Port options".
 SCHEMA_GROUPS = [
     ("Input/output options", [
-        ("fragment_size", "integer", 200),
+        ("fragment_size", "integer", 200),  # upstream schema default; matches port default; unused in paired-end port
         ("seq_center", "string", None),
         ("read_length", "integer", None),
         ("multiqc_title", "string", None),
@@ -141,7 +141,7 @@ def params_summary_map(config, engine_version, launch_dir, command_line):
             params_text = groovy_to_string(params_value)
             if schema_value is not None:
                 schema_text = groovy_to_string(schema_value)
-                if params_value != schema_text:
+                if params_text != schema_text:
                     sub_params[param] = params_value
             else:
                 # No schema default: keep unless Groovy-falsy ""/null/false.
