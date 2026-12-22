@@ -1095,6 +1095,28 @@ def metadata_sync_helper_path_and_json_edges():
             capture_output=True, text=True, timeout=60,
         )
 
+    def write_workflow(path, meta_value, pair_ids=("S1",),
+                       pairs=(("S1", "S1", ""),), quote='"', comment=""):
+        q = quote
+        pair_text = ""
+        for pid, exp, ctl in pairs:
+            pair_text += (
+                "[[pairs]]\npair_id = %s%s%s\nexperiment = %s%s%s\n"
+                % (q, pid, q, q, exp, q)
+            )
+            if ctl:
+                pair_text += "control = %s%s%s\n" % (q, ctl, q)
+            pair_text += "\n"
+        path.write_text(
+            "[workflow]\nmetadata_file = %s%s%s%s\n"
+            "[config]\nmetadata_file = %s%s%s\n"
+            "pair_ids = [%s]\n%s"
+            % (q, meta_value, q, comment, q, meta_value, q,
+               ", ".join("%s%s%s" % (q, p, q) for p in pair_ids),
+               pair_text),
+            encoding="utf-8",
+        )
+
     with tempfile.TemporaryDirectory(prefix="chip-sync-") as tmp:
         # Default workflow still passes when invoked from an unrelated cwd.
         proc = run_sync(cwd=tmp)
@@ -1104,11 +1126,7 @@ def metadata_sync_helper_path_and_json_edges():
         case = Path(tmp) / "case"
         case.mkdir()
         (case / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
-        (case / "main.oxoflow").write_text(
-            '[workflow]\nmetadata_file = "meta.tsv"\n'
-            '[config]\nmetadata_file = "meta.tsv"\n',
-            encoding="utf-8",
-        )
+        write_workflow(case / "main.oxoflow", "meta.tsv")
         other = Path(tmp) / "other"
         other.mkdir()
         proc = run_sync(["../case/main.oxoflow"], cwd=other)
@@ -1119,16 +1137,13 @@ def metadata_sync_helper_path_and_json_edges():
         single.mkdir()
         (single / "meta.tsv").write_text("sample\tantibody\nS1\tH3K4me3\n", encoding="utf-8")
         wf_single = single / "main.oxoflow"
-        wf_single.write_text(
-            "[workflow]\nmetadata_file = 'meta.tsv'  # literal string\n"
-            "[config]\nmetadata_file = 'meta.tsv'\n",
-            encoding="utf-8",
-        )
+        write_workflow(wf_single, "meta.tsv", quote="'", comment="  # literal string")
         proc = run_sync([str(wf_single)], cwd=H.ROOT)
         assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
         wf_single.write_text(
             "[workflow]\nmetadata_file = 'meta.tsv'\n"
-            "[config]\nmetadata_file = 'drift.tsv'\n",
+            "[config]\nmetadata_file = 'drift.tsv'\npair_ids = [\"S1\"]\n"
+            "[[pairs]]\npair_id = \"S1\"\nexperiment = \"S1\"\n",
             encoding="utf-8",
         )
         proc = run_sync([str(wf_single)], cwd=H.ROOT)
@@ -1150,26 +1165,19 @@ def metadata_sync_helper_path_and_json_edges():
         missing_meta = Path(tmp) / "missingmeta"
         missing_meta.mkdir()
         wf_missing = missing_meta / "main.oxoflow"
-        wf_missing.write_text(
-            '[workflow]\nmetadata_file = "absent.tsv"\n'
-            '[config]\nmetadata_file = "absent.tsv"\n',
-            encoding="utf-8",
-        )
+        write_workflow(wf_missing, "absent.tsv")
         proc = run_sync([str(wf_missing)], cwd=H.ROOT)
         assert proc.returncode != 0 and "metadata_file does not exist" in proc.stderr, proc.stderr
         (missing_meta / "absent.tsv").write_text("sample\nS1\n", encoding="utf-8")
         proc = run_sync([str(wf_missing)], cwd=H.ROOT)
         assert proc.returncode != 0 and "no `antibody` column/key" in proc.stderr, proc.stderr
 
-        # JSON must be a non-empty list of objects, matching metadata_antibodies.py.
+        # JSON must be a non-empty list of objects with sample + antibody keys,
+        # matching metadata_antibodies.py and the engine loader.
         jcase = Path(tmp) / "json"
         jcase.mkdir()
         wf_json = jcase / "main.oxoflow"
-        wf_json.write_text(
-            '[workflow]\nmetadata_file = "meta.json"\n'
-            '[config]\nmetadata_file = "meta.json"\n',
-            encoding="utf-8",
-        )
+        write_workflow(wf_json, "meta.json")
 
         def run_json(payload):
             (jcase / "meta.json").write_text(payload, encoding="utf-8")
@@ -1180,14 +1188,342 @@ def metadata_sync_helper_path_and_json_edges():
         for payload, needle in (
             ('{"sample": "S1", "antibody": "H3K4me3"}', "must be a list of objects"),
             ('["antibody"]', "is not an object"),
-            ('[{"antibody": "H3K4me3"}, "bad"]', "is not an object"),
+            ('["bad", {"sample": "S1", "antibody": "H3K4me3"}]', "is not an object"),
+            ('[{"antibody": "H3K4me3"}]', "missing or empty `sample` key"),
             ('[{"sample": "S1"}]', "no `antibody` column/key"),
+            ('[{"sample": "S1", "antibody": "H3K4me3"}, {"sample": "S1"}]',
+             "duplicate sample id"),
+            ('[{"sample": "S2", "antibody": "H3K4me3"}]',
+             "rows do not match workflow sample ids"),
             ('[]', "is empty"),
             ('{bad json', "cannot read/parse JSON"),
         ):
             proc = run_json(payload)
             assert proc.returncode != 0, payload
             assert needle in proc.stderr, (payload, proc.stderr)
+
+
+@test
+def metadata_sync_roster_delimiter_and_utf8_guard():
+    script = H.ROOT / "scripts" / "check_metadata_sync.py"
+    antibodies_py = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+    def run_sync(args=(), cwd=None):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            cwd=str(cwd) if cwd is not None else str(H.ROOT),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    def write_workflow(path, meta_name, pair_ids, pairs):
+        pair_text = ""
+        for pid, exp, ctl in pairs:
+            pair_text += '[[pairs]]\npair_id = "%s"\nexperiment = "%s"\n' % (pid, exp)
+            if ctl:
+                pair_text += 'control = "%s"\n' % ctl
+            pair_text += "\n"
+        path.write_text(
+            '[workflow]\nmetadata_file = "%s"\n'
+            '[config]\nmetadata_file = "%s"\npair_ids = [%s]\n%s'
+            % (meta_name, meta_name,
+               ", ".join('"%s"' % p for p in pair_ids), pair_text),
+            encoding="utf-8",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-sync-roster-") as tmp:
+        root = Path(tmp)
+        pairs = [("IP1", "IP1", "CTRL1"), ("CTRL1", "CTRL1", "")]
+        wf = root / "main.oxoflow"
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        meta = root / "samples.tsv"
+
+        meta.write_text("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n", encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "cover 2 workflow sample ids" in proc.stdout, (
+            proc.stdout, proc.stderr
+        )
+
+        # Quickstart cohort + shipped fixture metadata: fail on missing/extra rows
+        # (the engine emits META-009/META-011 warnings in this state).
+        meta.write_text((H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "missing [CTRL1, IP1]" in proc.stderr and "extra [" in proc.stderr, proc.stderr
+
+        for content, needle in (
+            ("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\nEXTRA\t\n", "extra [EXTRA]"),
+            ("sample\tantibody\nIP1\tH3K4me3\n", "missing [CTRL1]"),
+            ("sample\tantibody\nIP1\tH3K4me3\nIP1\tH3K4me3\nCTRL1\t\n",
+             "duplicate sample id"),
+        ):
+            meta.write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0 and needle in proc.stderr, (content, proc.stderr)
+
+        # Delimiter selection matches metadata_antibodies.py: suffix first, so a
+        # .tsv with a comma header and a .csv with a tab header both fail.
+        for fname, bad_content, good_content in (
+            ("samples.tsv", "sample,antibody\nIP1,H3K4me3\nCTRL1,\n",
+             "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n"),
+            ("samples.csv", "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n",
+             "sample,antibody\nIP1,H3K4me3\nCTRL1,\n"),
+        ):
+            write_workflow(wf, fname, ["IP1", "CTRL1"], pairs)
+            bad = root / ("bad_" + fname)
+            bad.write_text(bad_content, encoding="utf-8")
+            # Put the bad file under the expected name for the helper.
+            (root / fname).write_text(bad_content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0 and "no `antibody` column/key" in proc.stderr, (
+                fname, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode != 0 and "no 'antibody' header column" in ab.stderr, (
+                fname, ab.stdout, ab.stderr
+            )
+            (root / fname).write_text(good_content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode == 0 and "OK:" in proc.stdout, (
+                fname, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (
+                fname, ab.stdout, ab.stderr
+            )
+
+        # Invalid UTF-8 must fail with an actionable ERROR, not a traceback.
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        (root / "samples.tsv").write_bytes(b"sample\tanti\xffbody\nIP1\tH3K4me3\nCTRL1\t\n")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "ERROR: cannot read metadata_file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+        (root / "badworkflow.oxoflow").write_bytes(b"[workflow]\nmetadata_file = \"\xff\"\n")
+        proc = run_sync([str(root / "badworkflow.oxoflow")], cwd=H.ROOT)
+        assert proc.returncode != 0, proc.stdout
+        assert "ERROR: cannot read workflow file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+
+        # multi_antibody = true with an antibody column but no non-empty values
+        # fails closed (single-antibody tables may leave controls/values blank).
+        meta.write_text("sample\tantibody\nIP1\t\nCTRL1\t\n", encoding="utf-8")
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        wf_multi = root / "multi.oxoflow"
+        wf_multi.write_text(
+            wf.read_text(encoding="utf-8").replace(
+                "pair_ids = [", "multi_antibody = true\npair_ids = [", 1
+            ),
+            encoding="utf-8",
+        )
+        proc = run_sync([str(wf_multi)], cwd=H.ROOT)
+        assert proc.returncode != 0 and "no non-empty antibody values" in proc.stderr, proc.stderr
+
+
+@test
+def tool_version_claims_and_divergences_guard():
+    readme = _read(H.ROOT / "README.md")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+    envs = {p.name: _read(p) for p in sorted((H.ROOT / "envs").glob("*.yaml"))}
+
+    def check(readme_text, metadata_obj, env_texts):
+        rn = _norm_ws(readme_text)
+        assert not re.search(r"same tool versions", rn, re.I), "README still claims same tool versions"
+        assert not re.search(r"same tool versions", metadata_obj["description"], re.I), (
+            "metadata description still claims same tool versions"
+        )
+        assert re.search(r"Fidelity", readme_text) and re.search(r"Known divergences", readme_text)
+        for needle in (
+            "Pinned tool versions differ", "bwa 0.7.17", "0.7.18", "samtools 1.17",
+            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 3.5.1", "4.3.3",
+            "cutadapt", "pigz", "samtools=1.10", "ubuntu:20.04", "sed=4.7",
+        ):
+            assert needle.lower() in rn.lower(), needle
+        for name, needles in (
+            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17")),
+            ("bwa-index.yaml", ("bwa=0.7.18",)),
+            ("samtools-1.20.yaml", ("samtools=1.20",)),
+            ("chromap-samtools.yaml", ("samtools=1.20",)),
+            ("samtools-1.17.yaml", ("samtools=1.17",)),
+            ("picard-samtools.yaml", ("samtools=1.17",)),
+            ("bamtools-samtools.yaml", ("samtools=1.17",)),
+            ("pysam.yaml", ("samtools=1.17",)),
+            ("bedtools-samtools.yaml", ("samtools=1.17",)),
+            ("preseq.yaml", ("preseq=3.2.0",)),
+            ("r-ppq.yaml", ("r-base=3.5.1",)),
+            ("trim-galore.yaml", ("trim-galore=0.6.7",)),
+        ):
+            for needle in needles:
+                assert needle in env_texts[name], (name, needle)
+        for row_start, upstream_note in (
+            ("| BWA_MEM |", "upstream 0.7.18 / 1.20"),
+            ("| BAM_SORT_STATS_SAMTOOLS (library", "upstream 1.20"),
+            ("| BAM_MARKDUPLICATES_PICARD", "upstream samtools 1.20"),
+            ("| BAM_FILTER_BAMTOOLS → BAMTOOLS_FILTER", "upstream 1.15.1"),
+            ("| BAM_REMOVE_ORPHANS", "upstream 1.15.1"),
+            ("| PRESEQ_LCEXTRAP", "upstream 3.1.2"),
+            ("| FRIP_SCORE", "upstream 1.15.1"),
+            ("| MULTIQC_CUSTOM_PHANTOM_PEAK_QUALTOOLS", "4.3.3"),
+            ("| PHANTOM_PEAK_QUALTOOLS", "r-base not separately pinned"),
+        ):
+            row = next((ln for ln in readme_text.splitlines() if ln.startswith(row_start)), "")
+            assert row and upstream_note in row, (row_start, upstream_note, row[:160])
+
+    check(readme, metadata, envs)
+
+    old_readme = readme.replace(
+        "equivalent analysis steps with pinned conda environments",
+        "same tool versions and equivalent analysis steps", 1,
+    )
+    assert old_readme != readme
+    _assert_rejected(check, old_readme, metadata, envs)
+    bad_meta = json.loads(json.dumps(metadata))
+    bad_meta["description"] = bad_meta["description"].replace(
+        "Equivalent analysis steps with pinned conda environments",
+        "Same tool versions and equivalent analysis steps", 1,
+    )
+    assert "Same tool versions" in bad_meta["description"]
+    _assert_rejected(check, readme, bad_meta, envs)
+    bad_envs = dict(envs)
+    bad_envs["preseq.yaml"] = bad_envs["preseq.yaml"].replace("preseq=3.2.0", "preseq=3.1.2")
+    _assert_rejected(check, readme, metadata, bad_envs)
+
+
+@test
+def quickstart_metadata_recipe_and_roster_guard():
+    readme = _read(H.ROOT / "README.md")
+    main_src = _read(H.ROOT / "main.oxoflow")
+    metadata = json.loads(_read(H.ROOT / "metadata.json"))
+
+    def check(readme_text, main_text, metadata_obj):
+        rn = _norm_ws(readme_text)
+        quick = re.search(
+            r"Minimal one-IP-plus-control example:.*?```toml\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert quick, "quickstart TOML example missing"
+        block = quick.group(1)
+        assert "metadata_file = \"/data/project/samples.tsv\"" in block
+        assert block.count("metadata_file = \"/data/project/samples.tsv\"") == 2, block
+        assert "[workflow]" in block and "[config]" in block
+        assert 'pair_ids = ["IP1", "CTRL1"]' in block
+        samples = re.search(
+            r"for\s+this single-antibody cohort\):.*?```text\n(.*?)```",
+            readme_text, re.S,
+        )
+        assert samples, "quickstart samples.tsv example missing"
+        slines = [ln for ln in samples.group(1).splitlines() if ln.strip()]
+        assert slines[0].split("\t")[:2] == ["sample", "antibody"], slines
+        assert slines[1].split("\t")[:2] == ["IP1", "H3K4me3"], slines
+        assert slines[2].split("\t")[0] == "CTRL1", slines
+        assert re.search(
+            r"sample metadata table \(`metadata_file`\).*?required for every run",
+            rn, re.I,
+        ), "requirements must state metadata_file is required for every run"
+        row = next((ln for ln in readme_text.splitlines()
+                    if ln.startswith("| `metadata_file` |")), "")
+        assert row and "required for every run" in row.lower(), row
+        assert "multi_antibody=false" in row and "META-009" in row and "META-011" in row
+        assert not re.search(r"inert when", rn, re.I), "README still calls metadata_file inert"
+        assert "without a metadata table" not in rn, "README claims metadata-free single-antibody path"
+        assert not re.search(r"inert when", main_text, re.I), "main.oxoflow still calls metadata_file inert"
+        assert "required for every run" in main_text.lower()
+        assert "without a metadata table" not in main_text
+        reqs = " ".join(metadata_obj["installation"]["requirements"])
+        assert "metadata_file" in reqs and "required for every run" in reqs.lower(), reqs
+
+    check(readme, main_src, metadata)
+
+    old_quick = re.sub(
+        r'\[workflow\]\nmetadata_file = "/data/project/samples\.tsv"\n\n'
+        r'\[config\]', "[config]", readme, count=1,
+    )
+    old_quick = old_quick.replace(
+        '# Mirror [workflow] metadata_file (required even when multi_antibody = false)\n'
+        'metadata_file = "/data/project/samples.tsv"\n', "", 1,
+    )
+    assert old_quick != readme
+    _assert_rejected(check, old_quick, main_src, metadata)
+    bad_readme = readme.replace("required for every run", "inert when multi_antibody = false", 1)
+    _assert_rejected(check, bad_readme, main_src, metadata)
+    bad_main = main_src.replace("Required for EVERY run", "inert when multi_antibody = false", 1)
+    assert bad_main != main_src
+    _assert_rejected(check, readme, bad_main, metadata)
+
+    # Executed quickstart cohort: matching metadata passes sync + dry-run with
+    # zero META warnings; the shipped fixture table is rejected and warns.
+    import shutil
+    with tempfile.TemporaryDirectory(prefix="chip-quickstart-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        for name in ("envs", "profiles"):
+            (ws / name).symlink_to(H.ROOT / name, target_is_directory=True)
+        raw = ws / "test" / "fixtures" / "raw"
+        for pair in ("IP1", "CTRL1"):
+            for read in (1, 2):
+                H.write_fastq_gz(raw / ("%s.Lb_R%d.fastq.gz" % (pair, read)), ["r1", "r2"])
+        (ws / "samples.tsv").write_text(
+            "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n", encoding="utf-8"
+        )
+        text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        text = text.replace(
+            'pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]',
+            'pair_ids = ["IP1", "CTRL1"]', 1,
+        )
+        text = text.replace('ip_ids = ["S1_REP1", "S1_REP2"]', 'ip_ids = ["IP1"]', 1)
+        new_pairs = (
+            "# ---------------------------------------------------------------------------\n"
+            "# Sample pairs. pair_id names the sample (meta.id), experiment is the\n"
+            "# ChIP/experiment sample and control the matching input sample.\n"
+            "# ---------------------------------------------------------------------------\n"
+            '[[pairs]]\npair_id = "IP1"\nexperiment = "IP1"\ncontrol = "CTRL1"\n\n'
+            '[[pairs]]\npair_id = "CTRL1"\nexperiment = "CTRL1"\n\n'
+        )
+        text = re.sub(
+            r"# -+\n# Sample pairs\..*?(?=# -+\n# Rule fragments)",
+            new_pairs, text, flags=re.S,
+        )
+        text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.tsv"', text,
+        )
+        (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        sync = [sys.executable, str(H.ROOT / "scripts" / "check_metadata_sync.py"),
+                "main.oxoflow"]
+        proc = subprocess.run(sync, cwd=str(ws), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+
+        proc = subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+            cwd=str(ws), capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "META-009" not in proc.stderr and "META-011" not in proc.stderr, proc.stderr
+        plan = json.loads(proc.stdout)
+        assert plan.get("missing_inputs") == [], plan.get("missing_inputs")
+
+        (ws / "samples.tsv").write_text(
+            (H.ROOT / "test" / "fixtures" / "samples.tsv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(sync, cwd=str(ws), capture_output=True, text=True, timeout=60)
+        assert proc.returncode != 0 and "rows do not match workflow sample ids" in proc.stderr, (
+            proc.stdout, proc.stderr
+        )
+        proc = subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
+            cwd=str(ws), capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "META-009" in proc.stderr and "META-011" in proc.stderr, proc.stderr
 
 
 def main():

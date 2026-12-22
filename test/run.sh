@@ -32,11 +32,17 @@ echo "==> metadata_file sync guard ([workflow] vs [config])"
 python3 scripts/check_metadata_sync.py
 awk 'BEGIN{n=0} /^metadata_file = /{n++; if(n==2){sub(/samples\.tsv/,"drift.tsv")}} {print}' \
     main.oxoflow > "$TMPBASE/drift.oxoflow"
-if python3 scripts/check_metadata_sync.py "$TMPBASE/drift.oxoflow" >/dev/null 2>&1; then
+if python3 scripts/check_metadata_sync.py "$TMPBASE/drift.oxoflow" \
+        >"$TMPBASE/drift.out" 2>"$TMPBASE/drift.err"; then
     echo "metadata sync guard did not reject a drifted [config] metadata_file" >&2
     exit 1
 fi
-echo "  matched paths pass; drifted path fails closed"
+if ! grep -q 'differ' "$TMPBASE/drift.err"; then
+    echo "metadata sync guard rejected the drifted workflow for the wrong reason:" >&2
+    cat "$TMPBASE/drift.err" >&2
+    exit 1
+fi
+echo "  matched paths/coverage pass; drifted path fails closed with 'differ'"
 
 echo "==> dry-run: default broad/single-antibody path"
 "$OXO" dry-run main.oxoflow --rerun > "$TMPBASE/plan-default.txt" 2>&1

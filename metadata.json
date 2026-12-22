@@ -140,10 +140,10 @@
     "perl",
     "python"
   ],
-  "description": "ChIP-seq peak calling, QC and differential analysis for paired-end reads: FastQC and Trim Galore read QC, BWA-MEM (default), Bowtie2, Chromap or STAR alignment, library merge and Picard mark-duplicates, BAMTools blacklist/orphan filtering, preseq and phantompeakqualtools complexity QC, bigWig tracks, deepTools QC plots, MACS3 broad/narrow peak calling with input controls, HOMER annotation, FRiP scoring, consensus peaks with featureCounts/DESeq2 QC, an IGV session and MultiQC. Per-library inputs, optional multi-antibody consensus and gated reference/index builders are configurable. Same tool versions and equivalent analysis steps, invoked through oxo-flow.",
+  "description": "ChIP-seq peak calling, QC and differential analysis for paired-end reads: FastQC and Trim Galore read QC, BWA-MEM (default), Bowtie2, Chromap or STAR alignment, library merge and Picard mark-duplicates, BAMTools blacklist/orphan filtering, preseq and phantompeakqualtools complexity QC, bigWig tracks, deepTools QC plots, MACS3 broad/narrow peak calling with input controls, HOMER annotation, FRiP scoring, consensus peaks with featureCounts/DESeq2 QC, an IGV session and MultiQC. Per-library inputs, optional multi-antibody consensus and gated reference/index builders are configurable. Equivalent analysis steps with pinned conda environments, invoked through oxo-flow; see README Fidelity and Known divergences for pinned version differences from upstream (e.g. bwa 0.7.17 vs 0.7.18, samtools 1.17 vs upstream 1.20/1.15.1 chains, preseq 3.2.0 vs 3.1.2).",
   "installation": {
     "engine": "oxo-flow >= 0.38.0",
-    "toolchain": "conda environments (envs/*.yaml, fully version-pinned); conda or mamba required; oxo-flow auto-creates content-addressed envs on first use; no containers required",
+    "toolchain": "conda environments (envs/*.yaml, direct dependencies version-pinned; see README Fidelity and Known divergences); conda or mamba required; oxo-flow auto-creates content-addressed envs on first use; no containers required",
     "requirements": [
       "genome FASTA (fasta) and its FASTA index (fai; required on the default path: align::markduplicates and filter::picard_collectmultiplemetrics declare it as a hard input, and make_star_index uses it; derive with make_chrom_sizes=true)",
       "annotation GTF (gtf)",
@@ -151,7 +151,8 @@
       "chromosome sizes file (chrom_sizes, or derive with make_chrom_sizes=true)",
       "blacklist regions BED (blacklist; blacklist_mode=\"exclude\" default for a true blacklist BED, or blacklist_mode=\"include\" for include-regions such as the make_blacklist_regions output)",
       "aligner index — BWA index directory (bwa_index: *.amb, *.ann, *.bwt, *.pac, *.sa); for aligner='bowtie2' a Bowtie2 index directory (bowtie2_index), for aligner='chromap' a Chromap index file (chromap_index), and for aligner='star' a STAR index directory (star_index). Each can be built from the FASTA with the matching make_bwa_index / make_bowtie2_index / make_chromap_index / make_star_index gated rule",
-      "raw paired-end FASTQ reads per library: <raw_dir>/{pair_id}.{library}_R{1,2}.fastq.gz (legacy <raw_dir>/{pair_id}_R{1,2}.fastq.gz only when library_ids has one entry), plus [[pairs]]/ip_ids/pair_ids metadata edited in main.oxoflow (multi-antibody runs add a metadata_file TSV with an antibody column, declared in both [workflow] and [config]; see README)",
+      "raw paired-end FASTQ reads per library: <raw_dir>/{pair_id}.{library}_R{1,2}.fastq.gz (legacy <raw_dir>/{pair_id}_R{1,2}.fastq.gz only when library_ids has one entry), plus [[pairs]]/ip_ids/pair_ids metadata edited in main.oxoflow (see README)",
+      "sample metadata_file table (TSV/CSV first-column sample ids + antibody column, or JSON list of objects with sample/antibody keys), required for every run including multi_antibody=false and declared in both [workflow] and [config]; its sample ids must exactly cover pair_ids and every [[pairs]] pair_id/experiment/control value (missing/extra rows cause engine META-009/META-011 warnings; checked by scripts/check_metadata_sync.py)",
       "compute: up to 12 CPUs / 72 GB per rule (bwa_mem, bowtie2_align, star_align, trimgalore, star_genomegenerate); most rules request 6 CPUs / 36 GB",
       "disk: several GB of pinned conda environments provisioned from envs/*.yaml (pixi/conda), no containers required"
     ]
