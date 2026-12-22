@@ -235,7 +235,7 @@ depends_on = [
     "align::idxstats_align",
     # NOT depends_on align::star_align: the STAR branch is gated off on the
     # default path (aligner = "bwa"), and engines that prune downstream of
-    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # when-skipped edges (engine when-skipped edge propagation) would silently drop
     # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
     # not the STAR logs.
     "align::markduplicates",
@@ -332,7 +332,7 @@ depends_on = [
     "align::idxstats_align",
     # NOT depends_on align::star_align: the STAR branch is gated off on the
     # default path (aligner = "bwa"), and engines that prune downstream of
-    # when-skipped edges (Traitome/oxo-flow#1378 class) would silently drop
+    # when-skipped edges (engine when-skipped edge propagation) would silently drop
     # the whole MultiQC report. MultiQC aggregates the samtools stats chain,
     # not the STAR logs.
     "align::markduplicates",

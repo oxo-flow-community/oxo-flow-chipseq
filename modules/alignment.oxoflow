@@ -52,7 +52,7 @@ fi
 # Resolve the index prefix INSIDE the configured index directory: a
 # tree-wide `find -name "*.amb"` breaks when the fixture index and a
 # freshly built one coexist (two prefixes land in $INDEX -> bwa prints
-# usage). Live-caught on tx-ubuntu 2026-08-27 (make_bwa_index=true).
+# usage). Observed with make_bwa_index=true when the index output was not staged.
 INDEX=`find -L "{config.bwa_index}" -maxdepth 1 -name "*.amb" 2>/dev/null | head -1 | sed 's/\\.amb$//'`
 [ -n "$INDEX" ] || { echo "[chipseq] no bwa index (.amb) found under {config.bwa_index}" >&2; exit 1; }
 RG="@RG\\tID:{pair_id}.{library}\\tSM:{pair_id}\\tPL:ILLUMINA\\tLB:{pair_id}.{library}\\tPU:1"

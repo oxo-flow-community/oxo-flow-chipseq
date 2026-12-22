@@ -6,7 +6,7 @@
 [![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-chipseq-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
 <!-- oxo-flow-badges:end -->
 
-> ⇄ Official port of [`nf-core/chipseq`](https://github.com/nf-core/chipseq) @ `2.1.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> Official port of [`nf-core/chipseq`](https://github.com/nf-core/chipseq) @ `2.1.0` — same tool versions and equivalent analysis steps, invoked through oxo-flow. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 [![CI](https://github.com/oxo-flow-community/oxo-flow-chipseq/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-chipseq/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -31,7 +31,9 @@ consensus chain once per antibody (see
 Requires **oxo-flow >= 0.38.0** (the tested/pinned release). The recommended route is the release binary:
 
 ```bash
-curl -fL -o oxo-flow.tar.gz https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+curl -fL -o oxo-flow.tar.gz \
+  https://github.com/Traitome/oxo-flow/releases/download/v0.38.0/oxo-flow-v0.38.0-x86_64-unknown-linux-gnu.tar.gz
+echo "a8896481d03e1145925c1c3b58676ca8a3015d6ee657ff661d0b9ce9180cd84e  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz && sudo mv oxo-flow /usr/local/bin/
 ```
 
@@ -86,10 +88,14 @@ threads and 36 GB (`chromap_align`, `chromap_index_build` included — see
 around 72 GB — scale the numbers down for small machines.
 
 **Tool delivery** — pinned conda envs. Every rule points at an `envs/*.yaml`
-spec whose tool versions carry the fidelity table below (the version contract
-was previously expressed as biocontainers / nf-core / Seqera Wave container
-tags; container images are not used at runtime — you need conda/mamba
-installed, not Docker).
+spec; container images are not used at runtime. **Conda or mamba is
+required.** `oxo-flow run` creates each content-addressed environment
+(`<name>-<hash8>`, hash of the YAML content) on first use and reuses it;
+inspect/check with `oxo-flow env list main.oxoflow` and `oxo-flow env check
+main.oxoflow` (`env check` verifies backend/spec readiness; it does not build
+envs). For pre-staged/offline hosts create the exact runtime env ahead of
+time with `conda env create -n <yaml-name>-<sha256(envs/<spec>)[:8]> -f
+envs/<spec>`.
 
 ## Usage
 
@@ -116,19 +122,212 @@ unchanged when all are off):
 | `make_bowtie2_index = true` | build the Bowtie2 index into `results/bowtie2/index` (requires `aligner = "bowtie2"`; then point `bowtie2_index` at it) |
 | `make_chromap_index = true` | build the Chromap index into `results/chromap/index/genome.index` (requires `aligner = "chromap"`; then point `chromap_index` at it) |
 
-The workflow runs on the **conda** backend (all tools pinned to the
-fidelity-table versions via `envs/*.yaml`). Replace the `test/fixtures` input paths in
-`main.oxoflow` `[config]` with your own reads and references, and edit
-`[[pairs]]`/`ip_ids` (plus the `metadata_file` sample sheet for
-multi-antibody runs) to match your samplesheet. Results are written to
-`results/`.
+### Run on your own data
 
-## Source
+**Reads.** Put each library's paired reads at
+`<raw_dir>/{pair_id}.{library}_R1.fastq.gz` / `_R2.fastq.gz`. With the
+default single library (`library_ids = "Lb"`) that is e.g.
+`raw/IP1.Lb_R1.fastq.gz` and `raw/IP1.Lb_R2.fastq.gz`; the legacy names
+`raw/{pair_id}_R{1,2}.fastq.gz` are accepted only while `library_ids` has
+one entry. Multiple libraries per sample are described under
+[Multi-library runs](#multi-library-runs).
 
-Ported from **[nf-core/chipseq](https://github.com/nf-core/chipseq)** at tag
-`2.1.0` (commit `76e2382b6d443db4dc2396e6831d1243256d80b0`), licensed MIT.
-Created 2026-08-15; this workflow may lag behind upstream releases. See
-[NOTICE.md](NOTICE.md) for attribution details and the upstream license note.
+**Sample pairs and controls.** `pair_ids`, `ip_ids` and the `[[pairs]]`
+blocks live in `main.oxoflow` (there is no CLI flag for `[[pairs]]`); edit
+them to match your cohort. Minimal one-IP-plus-control example:
+
+```toml
+[config]
+raw_dir = "/data/project/reads"
+fasta = "/data/ref/genome.fa"
+fai = "/data/ref/genome.fa.fai"
+gtf = "/data/ref/genes.gtf"
+gene_bed = "/data/ref/genes.bed"
+chrom_sizes = "/data/ref/chrom.sizes"
+blacklist = "/data/ref/blacklist.bed"
+bwa_index = "/data/ref/bwa_index"
+pair_ids = ["IP1", "CTRL1"]
+ip_ids = ["IP1"]
+antibody = "H3K4me3"
+
+[[pairs]]
+pair_id = "IP1"
+experiment = "IP1"
+control = "CTRL1"
+
+[[pairs]]
+pair_id = "CTRL1"
+experiment = "CTRL1"
+```
+
+`pair_ids` must match the `[[pairs]]` entries; `ip_ids` lists experiment
+samples that have a control (control-only rows stay in `pair_ids`/`[[pairs]]`
+but are pruned from the peak-calling DAG). Annotation and reference keys for
+the default `aligner = "bwa"` are `fasta`, `gtf`, `gene_bed`, `chrom_sizes`,
+`blacklist` and `bwa_index` (`fai` is only needed when `make_star_index=true`).
+They can be overridden per run with `--arg`:
+
+```bash
+oxo-flow dry-run main.oxoflow \
+    --arg raw_dir=/data/project/reads \
+    --arg fasta=/data/ref/genome.fa --arg fai=/data/ref/genome.fa.fai \
+    --arg gtf=/data/ref/genes.gtf --arg gene_bed=/data/ref/genes.bed \
+    --arg chrom_sizes=/data/ref/chrom.sizes \
+    --arg blacklist=/data/ref/blacklist.bed \
+    --arg bwa_index=/data/ref/bwa_index
+oxo-flow run main.oxoflow -j 8 \
+    --arg raw_dir=/data/project/reads \
+    --arg fasta=/data/ref/genome.fa --arg fai=/data/ref/genome.fa.fai \
+    --arg gtf=/data/ref/genes.gtf --arg gene_bed=/data/ref/genes.bed \
+    --arg chrom_sizes=/data/ref/chrom.sizes \
+    --arg blacklist=/data/ref/blacklist.bed \
+    --arg bwa_index=/data/ref/bwa_index
+```
+
+To build an index from your FASTA instead of pre-building it, enable the
+matching builder and point the key at its fixed output:
+`make_bwa_index = true` + `bwa_index = "results/bwa/index"` (likewise
+`make_bowtie2_index` + `bowtie2_index = "results/bowtie2/index"`,
+`make_chromap_index` + `chromap_index = "results/chromap/index/genome.index"`,
+`make_star_index = true` + `star_index = "results/star/index"`). These are
+config edits (or `--arg` overrides alongside the enabled flag). To use the
+fixture cohort with the shipped values, run `oxo-flow dry-run main.oxoflow`.
+
+### Outputs and QC
+
+Representative deliverables under `results/`:
+
+- `fastqc/{pair_id}.{library}_*`, `trimgalore/{pair_id}.{library}_*` — read QC
+  and trimmed FASTQs.
+- `bwa/library/{pair_id}.{library}.*` (+ `log/`, `samtools_stats/`) —
+  per-library alignment and QC; `bwa/merged_library/{pair_id}.mLb*.bam`
+  merged/deduplicated/filtered BAMs (+ `bigwig/*.bigWig`).
+- `bwa/merged_library/deepTools/{computeMatrix,plotProfile,plotFingerprint}/`
+  — deepTools QC matrices/plots.
+- `bwa/merged_library/macs3/{broad_peak,narrow_peak}/` —
+  `{pair_id}_peaks.{broadPeak,narrowPeak}`, annotated peaks, FRiP/peak-count
+  QC tables, and `consensus/{antibody}/` consensus peaks/annotation/
+  featureCounts/DESeq2 outputs.
+- `igv/{broad_peak,narrow_peak}/igv_session.xml` (and sidecars) — IGV
+  session; `multiqc/{broad_peak,narrow_peak}/multiqc_report.html` (+
+  `multiqc_data/`, `multiqc_plots/`) — aggregated report.
+- Derived-reference outputs when builders are enabled:
+  `genome/gene.bed`, `genome/chrom.sizes`, `genome/genome.fa.fai`,
+  `bwa/index/genome.*`, `bowtie2/index/genome.*`, `chromap/index/genome.index`,
+  `star/index/`.
+
+**QC checklist before interpreting peaks:**
+
+- **Enrichment/quality:** FRiP scores and peak counts
+  (`macs3/{broad_peak,narrow_peak}/qc/`), phantompeakqualtools NSC/RSC and
+  `plotFingerprint` plots.
+- **Library complexity/duplicates:** preseq `lc_extrap` output, Picard
+  duplicate metrics, and deepTools profile plots.
+- **Controls/filtering:** confirm blacklist mode matches the BED semantics
+  (`exclude` for a true blacklist, `include` for include-regions), inspect
+  bamtools-filtered BAM stats and insert-size/fragment metrics.
+- **Replicates/consensus:** replicate correlation/DESeq2 QC and consensus
+  peak counts; for multi-antibody runs check each antibody's
+  `consensus/{antibody}/` and that `metadata_file` matches current samples.
+
+### Configuration
+
+All 62 `[config]` keys are listed below with defaults and units/allowed
+values. The sample cohort (`pair_ids`, `ip_ids`, `[[pairs]]`) and
+`metadata_file` are declared in `main.oxoflow`; see "Run on your own data" and
+the multi-antibody section for cohort edits.
+
+#### Inputs, references and indexes
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `library_ids` | "Lb" | comma-separated list (default `Lb`); one entry per sequencing library per pair; read QC/trimming/alignment/QC fan out per library |
+| `fasta` | "test/fixtures/references/genome.fa" | path; genome FASTA |
+| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index (required only with `make_star_index=true`, or derive with `make_chrom_sizes=true`) |
+| `gtf` | "test/fixtures/references/genome.gtf" | path; gene annotation GTF |
+| `gene_bed` | "test/fixtures/references/gene.bed" | path; gene-body regions BED (or derive with `make_gene_bed=true` to `results/genome/gene.bed`) |
+| `chrom_sizes` | "test/fixtures/references/chrom.sizes" | path; chromosome sizes file (or derive with `make_chrom_sizes=true` to `results/genome/chrom.sizes`) |
+| `blacklist` | "test/fixtures/references/blacklist.bed" | path; BED; interpreted per `blacklist_mode` (true blacklist for `exclude`, include-regions for `include`) |
+| `bwa_index` | "test/fixtures/references/bwa_index" | directory; BWA index files (*.amb, *.ann, *.bwt, *.pac, *.sa); `bwa_mem` locates the index via `find` |
+| `raw_dir` | "test/fixtures/raw" | directory; reads at `<raw_dir>/{pair_id}.{library}_R{1,2}.fastq.gz` (legacy `{pair_id}_R{1,2}.fastq.gz` only with one library) |
+| `metadata_file` | "test/fixtures/samples.tsv" | path; **declared in BOTH `[workflow]` and `[config]`** — `[workflow]` drives `{meta.antibody}` engine binding, `[config]` is passed to IGV shell rules; keep values identical (checked by `scripts/check_metadata_sync.py`; do not override only via `--arg`) |
+| `bowtie2_index` | (empty) | directory; Bowtie2 index (required for `aligner="bowtie2"`) |
+| `chromap_index` | (empty) | path; Chromap index file (required for `aligner="chromap"`, upstream default `genome.index`) |
+| `star_index` | (empty) | directory; STAR index (or `make_star_index=true` + `star_index="results/star/index"`) |
+| `blacklist_mode` | "exclude" | `exclude` (default; BED is a blacklist to remove) or `include` (BED lists regions to keep, e.g. `make_blacklist_regions` output) |
+
+#### Cohort, pairs and antibodies
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `pair_ids` | ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"] | list; pair/sample ids; must match `[[pairs]]` entries in `main.oxoflow` |
+| `ip_ids` | ["S1_REP1", "S1_REP2"] | list; samples that receive peak calling (experiment samples with a control); must match `[[pairs]]` where `control` is non-empty |
+| `antibody` | "H3K4me3" | string; antibody label for the single-antibody consensus chain (used when `multi_antibody=false`) |
+| `multiple_groups` | false | bool; enables DESeq2 QC / consensus comparison across groups |
+| `replicates_exist` | true | bool; whether IP replicates exist for consensus calling |
+| `min_reps_consensus` | 1 | int; minimum replicates required for consensus peaks |
+| `multi_antibody` | false | bool; run consensus chain once per distinct `antibody` from `metadata_file` (requires `[workflow] metadata_file` and pair_ids/ip_ids covering every sample) |
+
+#### Read QC and trimming
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `seq_center` | (empty) | string; sequencing center (read-group CN when set) |
+| `trim_nextseq` | 0 | bool/int; TrimGalore `--nextseq` for NextSeq/NovaSeq 2-colour data |
+| `clip_r1` | 0 | int; bases clipped from R1 5' end (bp) |
+| `clip_r2` | 0 | int; bases clipped from R2 5' end (bp) |
+| `three_prime_clip_r1` | 0 | int; bases clipped from R1 3' end (bp) |
+| `three_prime_clip_r2` | 0 | int; bases clipped from R2 3' end (bp) |
+
+#### Alignment and filtering
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `aligner` | "bwa" | `bwa` (default), `bowtie2`, `chromap`, `star` |
+| `make_star_index` | false | bool; build STAR index into `results/star/index/` from `fasta`+`fai` (requires `aligner=star`) |
+| `bwa_min_score` | 0 | int; BWA `-T` minimum alignment score |
+| `keep_dups` | false | bool; keep duplicate reads in bamtools filtering |
+| `keep_multi_map` | false | bool; keep multi-mapping reads in bamtools filtering |
+| `make_bwa_index` | false | bool; build BWA index into `results/bwa/index/genome` (requires `aligner=bwa`) |
+| `make_bowtie2_index` | false | bool; build Bowtie2 index into `results/bowtie2/index/genome` (requires `aligner=bowtie2`) |
+| `make_chromap_index` | false | bool; build Chromap index into `results/chromap/index/genome.index` (requires `aligner=chromap`) |
+
+#### Peak calling, consensus and QC
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `macs_gsize` | (empty) | string; effective genome size for MACS3; empty = estimate with khmer `unique-kmers` from `read_length` |
+| `read_length` | 75 | int; read length (bp) used for the khmer genome-size estimate |
+| `narrow_peak` | false | bool; false = broad peaks (default), true = narrowPeak chain (`narrow_peak/` dirs and columns) |
+| `broad_cutoff` | 0.1 | float; MACS3 `--broad-cutoff` (fraction) |
+| `macs_fdr` | 0 | float; MACS3 FDR cutoff (0 = off) |
+| `macs_pvalue` | 0 | float; MACS3 p-value cutoff (0 = off) |
+| `save_macs_pileup` | false | bool; publish `.bdg` pileup files from MACS3 |
+| `fragment_size` | 0 | int; fragment size (bp); 0 = auto |
+| `fingerprint_bins` | 500000 | int; deepTools `plotFingerprint --numberOfSamples`/bins |
+| `multiqc_title` | (empty) | string; MultiQC report title |
+| `make_gene_bed` | false | bool; derive `results/genome/gene.bed` from `gtf` |
+| `make_blacklist_regions` | false | bool; derive `results/genome/chrom.sizes.include_regions.bed` (set `blacklist` to it and `blacklist_mode="include"`) |
+| `make_chrom_sizes` | false | bool; derive `results/genome/chrom.sizes` + `results/genome/genome.fa.fai` |
+
+#### Step skip flags
+
+| key | default | allowed / units / notes |
+|---|---|---|
+| `skip_fastqc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_qc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_trimming` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_picard_metrics` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_preseq` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_spp` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_plot_profile` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_plot_fingerprint` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_peak_annotation` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_peak_qc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_consensus_peaks` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_deseq2_qc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_igv` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
+| `skip_multiqc` | false | bool; skip this step (only its own producers are gated; downstream report consumers stay schedulable with surviving inputs) |
 
 ## Fidelity
 
@@ -170,7 +369,7 @@ ported are listed with reasons.
 | PLOT_HOMER_ANNOTATEPEAKS | `plot_homer_annotatepeaks` | r-base 4.0.3, r-optparse 1.6.6, r-ggplot2 3.3.3, r-reshape2 1.4.4, r-scales 1.1.1 | identical (comma paths, summary + MQC header concat); strict shell, per-rule scratch, non-empty validated; gated on `narrow_peak=false`; pins mirror upstream PLOT_HOMER_ANNOTATEPEAKS |
 | BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2 → MACS3_CONSENSUS (local) | `macs3_consensus` | bedtools 2.30.0, macs3 3.0.1, r-base 4.0.3, r-optparse 1.7.1, r-upsetr 1.4.0 | identical (mergeBed collapse, `macs3_merged_expand.py --min_replicates`, awk BED/SAF conversion, `plot_peak_intersect.r`, antibody.txt); all seven outputs are written and validated in per-rule scratch, stale final outputs are cleared before any tool, then the seven files are moved into `consensus/{antibody}/`; gated on `narrow_peak=false` (the `_narrow`, `_multi` and `_narrow_multi` twins share this scratch/publish contract) |
 | BED_CONSENSUS_QUANTIFY_QC_BEDTOOLS_FEATURECOUNTS_DESEQ2 → HOMER_ANNOTATEPEAKS (consensus) | `homer_annotate_consensus` | homer 4.11 | identical; gated on `narrow_peak=false` |
-| ANNOTATE_BOOLEAN_PEAKS (local) | `annotate_boolean_peaks` | ubuntu 20.04 | identical (`cut -f2-`, sorted paste); gated on `narrow_peak=false` |
+| ANNOTATE_BOOLEAN_PEAKS (local) | `annotate_boolean_peaks` | envs/core.yaml (coreutils/awk) | identical (`cut -f2-`, sorted paste); gated on `narrow_peak=false` |
 | SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); strict shell, validates non-empty BAM list and counts/summary in scratch before moving; gated on `narrow_peak=false` |
 | DESEQ2_QC (local) | `deseq2_qc` | R 4.2, DESeq2 1.38.0, optparse 1.7.3, ggplot2 3.4.2, pheatmap 1.0.12, RColorBrewer 1.1_3 | identical invocation (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7 --vst TRUE`, header sed `_1` suffixes, mv to deseq2/), with a documented low-variance fallback: when `varianceStabilizingTransformation` errors, it emits a warning, uses `log2(normalized counts + 1)` for PCA/clustering, and records `metadata(dds)$qc_transform = "log2(normalized+1)_fallback"`; degenerate all-equal sample distances get explicit non-degenerate `pheatmap` breaks so the heatmap page is still produced instead of being skipped; strict shell, scratch-isolated and all outputs validated; gated on `narrow_peak=false` |
 | IGV (local) | `igv` | python 3.8.3 | identical session XML via `igv_files_to_session.py ... --path_prefix '../../../'`, so `results/...` resource entries resolve from the published XML directory `results/igv/{broad_peak,narrow_peak}/` to the actual `results/...` files (and `../../genome/genome.fa` resolves to `results/genome/genome.fa`); layout tests assert every resource path exists for single-antibody, multi-antibody, broad and narrow sessions; genome.fa publish, consensus guard; `antibody.txt` path mappings are exact/final-component replacements, so a root-relative consensus path already equal to its mapping is not expanded twice; the input lists are **pinned to the current run**: bigWigs iterate `config.pair_ids`, peaks iterate `config.ip_ids`, consensus/antibody.txt use `config.antibody` (or the `metadata_file` antibody set in multi-antibody mode, parsed header-aware by `scripts/metadata_antibodies.py`), so stale files from removed samples cannot enter sessions; unexpected consensus outputs not present in `[config].metadata_file` also fail closed (catching drift/stale consensus directories); strict shell, scratch-isolated, missing current inputs fail closed while `skip_consensus_peaks` leaves consensus optional; gated on `narrow_peak=false` |
@@ -185,7 +384,7 @@ ported are listed with reasons.
 | prepare_genome (gunzip/untar, GFFREAD) / samplesheet_check | — | — | **not ported** — compressed-reference gunzip/untar convenience, GFFREAD (GFF3 -> GTF) and samplesheet validation/staging (the port consumes pre-built plain reference files; the samplesheet analogue is `[[pairs]]`). The reference-derivation steps that make sense on plain files ARE ported as gated rules — getchromsizes and the BWA/Bowtie2/Chromap/STAR index builders (rows above) |
 | UMI handling (UMITOOLS_EXTRACT, umi_extract) | — | — | **not ported** — `with_umi=false` is hardcoded in chipseq.nf at 2.1.0 (dead branch; the parameter does not exist) |
 | save_reference / save_trimmed / save_unaligned outputs | — | — | publish branches that are `false` by default upstream; the port always behaves as `save_align_intermeds=true` (intermediates are kept). Upstream 2.1.0 has no `save_mapped` / `save_tracks` params. `save_macs_pileup` IS ported (conditional pileup publication in both macs3 rules) |
-| DUMP_SOFTWARE_VERSIONS | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style `versions.yml` derived statically from the workflow declarations: one entry per rule (84 rules) with the pinned container image (registry + tag). Deviation: it is a standalone CI-diff artifact, not a per-process runtime capture — upstream records each tool's runtime version at execution time; the export reflects the pinned versions in the definition (resolved runtime package versions depend on the execution environment). Per-rule `versions.yml` emission inside every command is deliberately not replicated (it would change every rule's command while the default plan stays byte-identical). |
+| DUMP_SOFTWARE_VERSIONS | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style `versions.yml` derived statically from the workflow declarations: one entry per rule (84 rules) with its pinned conda environment spec (`envs/*.yaml`) and content hash. Deviation: it is a standalone CI-diff artifact, not a per-process runtime capture — upstream records each tool's runtime version at execution time; the export reflects the pinned versions in the definition (resolved runtime package versions depend on the execution environment). Per-rule `versions.yml` emission inside every command is deliberately not replicated (it would change every rule's command while the default plan stays byte-identical). |
 | pipeline summary + software versions sections of MultiQC | `multiqc_workflow_summary` (scripts/multiqc_workflow_summary.py) | Python 3 | port of the nf-core template paramsSummaryMap + paramsSummaryMultiqc pair: renders the Workflow Summary custom-content YAML (per-schema-group params that differ from defaults + Core options adapted to the engine: version / commandLine / launchDir / projectDir) into `results/multiqc/workflow_summary_mqc.yaml`, which all four MultiQC rules consume (MultiQC auto-discovers it from the run root). (The software-versions half — DUMP_SOFTWARE_VERSIONS — is covered by the engine-native export above.) |
 | Multi-antibody consensus (`consensus_cluster` grouping) | `macs3_consensus_multi` / `homer_annotate_consensus_multi` / `annotate_boolean_peaks_multi` / `subread_featurecounts_multi` / `deseq2_qc_multi` / `igv_multi` / `multiqc_multi` (+ `*_narrow_multi` variants) | same tools | upstream groups the consensus chain by `meta.antibody` (groupTuple `by: antibody`); the port does the same with the engine's metadata binding — `[workflow] metadata_file` (TSV: sample + antibody columns) + `input_groups` `group_by = "meta.antibody"` runs the consensus chain once per distinct antibody with per-antibody inputs, and the IGV/MultiQC rules collect every antibody (IGV enumerates antibodies header-aware via `scripts/metadata_antibodies.py`, failing closed on missing/unexpected consensus outputs and config/workflow metadata drift). Gated on `config.multi_antibody` (default `false` — the single-antibody `config.antibody` path is byte-identical); see [Multi-antibody runs](#multi-antibody-runs) |
 
@@ -384,48 +583,78 @@ group even if the table defines only one group; the single-antibody
 `config.antibody` path is selected by `multi_antibody = false`.
 
 Multi-antibody mode uses the oxo-flow `input_groups` grouping, the
-`metadata_file` binding and pair-level `when` (introduced in oxo-flow
-0.17; this port is validated and CI-pinned on oxo-flow 0.38.0, the
-declared minimum in `metadata.json`). Because `[workflow] metadata_file`
-drives the engine binding while rule shells can only read
-`[config] metadata_file`, the path is declared in both tables (the static
-contract test asserts the shipped defaults are identical). Editing only one
-table — or passing `--arg metadata_file=...`, which overrides only
-`[config]` — causes drift: the IGV rule fails closed on any expected
-antibody missing a consensus bed or any consensus output absent from the
-configured metadata table, so stale/drifted antibodies cannot silently
-enter or disappear from sessions. Update both paths together (and remove
-stale `consensus/{antibody}/` directories) when changing metadata.
+`metadata_file` binding and pair-level `when` (introduced in oxo-flow 0.17;
+this port is validated and CI-pinned on oxo-flow 0.38.0, the declared minimum
+in `metadata.json`). Because `[workflow] metadata_file` drives the engine
+binding while rule shells can only read `[config] metadata_file`, the path is
+declared in both tables and the two values must match:
+
+```toml
+[workflow]
+metadata_file = "test/fixtures/samples.tsv"
+
+[config]
+metadata_file = "test/fixtures/samples.tsv"
+```
+
+`profiles/multi_antibody.toml` sets `multi_antibody = true`, replaces
+`pair_ids`/`ip_ids` with the full eight-sample fixture set and sets
+`multiple_groups = true`; `profile_mode = "override"` in `[workflow]` is
+required because the engine's default `fill` mode cannot replace keys the
+workflow already declares. For your own cohort, edit both `metadata_file`
+lines together (and keep the first column matching `[[pairs]]` `pair_id`),
+update `pair_ids`/`ip_ids`, declare additional antibody pairs with
+`when = "config.multi_antibody"`, and run the sync check before the plan:
+
+```bash
+python3 scripts/check_metadata_sync.py
+oxo-flow dry-run main.oxoflow --profile multi_antibody
+oxo-flow run main.oxoflow --profile multi_antibody
+```
+
+Do **not** pass `metadata_file=...` as a `--arg` override: it changes only
+`[config]` and causes drift with `[workflow]`; edit both tables (or the table
+file). Drift fails closed: IGV rejects any current consensus output absent
+from the configured metadata table or any expected antibody missing a
+consensus bed, so stale/drifted antibodies cannot silently enter or disappear
+from sessions. Update both paths together and remove stale
+`consensus/{antibody}/` directories when changing metadata.
 
 ## Test
 
 ```bash
 bash test/run.sh
+# Local: OXO=/path/to/oxo-flow ./test/run.sh
 ```
 
-Runs `validate`, `lint`, the dry-run plan matrix (all skip flags,
-multi-library, multi-antibody, narrow, aligners) and the deterministic stub
-shell tests (per-library read provenance/numeric counts, strict/fail-closed
-validation, stale-output cleanup, failure injection and mutation checks)
-against `main.oxoflow`, exiting non-zero on any failure. The IGV layout tests
-resolve every XML resource path relative to its published session file and
-require each referenced file to exist for broad, narrow, report and
-report_multi sessions (with an old-prefix mutation check). The review-fix
-suite covers exact STAR ext.args and `--outSAMattrRGline` argv, the two-stage
-`samtools view` filter with exclude/include blacklist modes and exact IGV
-path replacement, MACS3 `--format` selection for Chromap, stale clearing/
-scratch publishing for sort/reference/consensus rules, zero-peak FRiP,
-metadata TSV/CSV/JSON and config/workflow drift fail-closed behavior, and
-library-aware MultiQC config generation. `test/test_deseq2_r.py` executes
-`scripts/deseq2_qc.r` end-to-end with real `Rscript` against minimal in-repo
-R package stubs (`test/r_stubs/`, no external CRAN/Bioconductor packages) to
-exercise VST success, low-variance fallback warning plus metadata, and
-degenerate-distance pheatmap breaks, with mutation checks that run the pre-PR
-main script logic and verify the new assertions fail. The Python test files
-use the Python 3 standard library only and are AST-checked for Python 3.8
-grammar compatibility. CI installs `r-base-core` (for `Rscript` and
-`R CMD INSTALL`) and runs the suite on every push with oxo-flow v0.38.0
-pinned and checksum-verified.
+Runs `validate`, `lint`, the dry-run plan matrix (default broad/single-antibody,
+multi-library, narrow, multiple groups, multi-antibody profile, skip flags and
+aligners) and deterministic stub-shell tests covering per-library read
+provenance, strict/fail-closed validation, stale-output cleanup, failure
+injection and rerun behavior. The IGV layout tests resolve every XML resource
+path relative to its published session file and require each referenced file
+to exist for broad, narrow, report and multi-antibody sessions. Other checks
+cover STAR `ext.args` and `--outSAMattrRGline` argv, the two-stage
+`samtools view` filter with exclude/include blacklist modes, MACS3 `--format`
+selection for Chromap, scratch publishing for sort/reference/consensus rules,
+zero-peak FRiP handling, metadata TSV/CSV/JSON parsing and config/workflow
+drift fail-closed behavior, and library-aware MultiQC config generation.
+`test/test_deseq2_r.py` executes `scripts/deseq2_qc.r` with real `Rscript`
+against in-repo R package stubs to exercise VST success, the low-variance
+fallback and degenerate-distance heatmap breaks. The Python tests use the
+standard library only and are AST-checked for Python 3.8 grammar.
+
+The suite needs `oxo-flow`, `bash`, `python3` and `Rscript`/`R CMD INSTALL`
+(CI installs `r-base-core`); it runs in temporary directories and does not
+delete pre-existing `results/`. CI pins oxo-flow v0.38.0 with SHA-256
+verification.
+
+## Source
+
+Ported from **[nf-core/chipseq](https://github.com/nf-core/chipseq)** at tag
+`2.1.0` (commit `76e2382b6d443db4dc2396e6831d1243256d80b0`), licensed MIT.
+Created 2026-08-15; this workflow may lag behind upstream releases. See
+[NOTICE.md](NOTICE.md) for attribution details and the upstream license note.
 
 ## License
 
