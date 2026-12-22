@@ -95,7 +95,13 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   raw `-0`, which the engine treats as float `-0.0`; engine multi-antibody
   planning also rejects arrays/objects); booleans format
   lowercase `true`/`false` and integers as decimal text, while the engine
-  is canonical for float antibodies; TSV BOM is accepted). Rows are
+  is canonical for float antibodies; TSV BOM is accepted; antibody string
+  values must also match the engine's multi-antibody wildcard-planning safe
+  default character set `^[A-Za-z0-9._/-]+$` (values with spaces, colons,
+  quotes, non-ASCII letters, etc. pass metadata loading but fail multi-antibody
+  planning, so both helpers reject them instead of reporting OK; the engine
+  only enforces the set during multi-antibody planning, so this check is
+  conservative). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
   or by rows for its experiment and control samples when the `pair_id` row
   is absent (a pair without a control needs its experiment row); rows outside
