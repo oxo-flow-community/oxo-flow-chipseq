@@ -6,20 +6,29 @@
   * `[config] metadata_file` is passed to the IGV shell rules because rule
     shells cannot read `[workflow]` values.
 The two paths must stay identical, the table must exist, expose an `antibody`
-column/key, and its sample ids must exactly cover the workflow sample domain
-(`pair_ids` plus every `pair_id`/`experiment`/`control` value in `[[pairs]]`).
-The table is required for every run, including `multi_antibody = false`, since
-the engine validates the metadata binding at plan time (missing/extra rows
-emit META-009 / META-011 warnings or fail planning). Run this before a run
-(and after editing either table or using a profile):
+column/key, and satisfy the engine's pair-coverage lookup:
+  * a pair is covered when its `pair_id` row exists; or
+  * when the `pair_id` row is absent, when rows exist for its experiment and
+    control samples (a pair with no control only needs its experiment row).
+Metadata rows outside the pair_id/experiment/control domain of `[[pairs]]`
+are rejected (the engine emits META-011 for them). The table is required for
+every run, including `multi_antibody = false`: the engine fails planning on a
+missing/empty table or missing `antibody` column/key / JSON `sample` key, but
+only warns META-009/META-011 for missing/extra rows (and may drop a missing
+sample from multi-antibody grouping). This helper is the fail-closed preflight
+for paths, formats, and coverage. Run it before a run (and after editing
+either table or using a profile):
 
     python3 scripts/check_metadata_sync.py [main.oxoflow]
 
 The default workflow is `<repo>/main.oxoflow`; an explicit relative argument
 is resolved against the current working directory. `metadata_file` values are
-resolved relative to the workflow file's directory. Exit code 0 means the
-paths match, the table is readable and exposes antibody, sample ids cover the
-workflow domain, and `multi_antibody = true` has at least one non-empty
+resolved relative to the workflow file's directory. Table parsing mirrors the
+engine: extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
+tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), and
+empty lines plus lines starting with `#` are ignored. Exit code 0 means the
+paths match, the table is readable and exposes antibody, pair coverage and
+extra-row checks pass, and `multi_antibody = true` has at least one non-empty
 antibody value; non-zero prints an actionable error.
 """
 import csv
@@ -47,19 +56,6 @@ def table_blocks(text, name):
         % re.escape(name),
         text,
     )
-
-
-def scan_quoted(text, start, where):
-    quote = text[start]
-    i = start + 1
-    while i < len(text):
-        if quote == '"' and text[i] == "\\":
-            i += 2
-            continue
-        if text[i] == quote:
-            return text[start:i + 1], i + 1
-        i += 1
-    raise SystemExit("ERROR: %s has an unterminated quoted string" % where)
 
 
 def parse_quoted_value(raw, section):
@@ -125,29 +121,6 @@ def parse_quoted_value(raw, section):
     )
 
 
-def parse_toml_string_list(content, where):
-    values = []
-    i = 0
-    while i < len(content):
-        ch = content[i]
-        if ch.isspace() or ch == ",":
-            i += 1
-            continue
-        if ch == "#":
-            nl = content.find("\n", i)
-            i = len(content) if nl < 0 else nl + 1
-            continue
-        if ch in "\"'":
-            token, i = scan_quoted(content, i, where)
-            values.append(parse_quoted_value(token, where))
-            continue
-        raise SystemExit(
-            "ERROR: %s has an invalid list entry near: %s"
-            % (where, content[i:i + 30])
-        )
-    return values
-
-
 def parse_assigned_strings(chunk, key, where):
     found = []
     pattern = r"^[ \t]*%s[ \t]*=(.*)$" % re.escape(key)
@@ -158,31 +131,13 @@ def parse_assigned_strings(chunk, key, where):
     return found
 
 
-def parse_config_array(text, key):
-    matched = re.search(
-        r"(?ms)^[ \t]*%s[ \t]*=\s*\[([^\]]*)\]" % re.escape(key),
-        block(text, "config"),
-    )
-    if not matched:
-        raise SystemExit(
-            "ERROR: [config] %s list not found; cannot verify workflow sample ids"
-            % key
-        )
-    return parse_toml_string_list(matched.group(1), "[config] %s" % key)
-
-
-def workflow_sample_domain(text):
-    pair_ids = parse_config_array(text, "pair_ids")
-    if not pair_ids:
-        raise SystemExit(
-            "ERROR: [config] pair_ids is empty; cannot verify metadata row coverage"
-        )
-    expected = set(pair_ids)
+def workflow_pairs(text):
     blocks = table_blocks(text, "pairs")
     if not blocks:
         raise SystemExit(
-            "ERROR: no [[pairs]] entries found; cannot verify metadata row coverage"
+            "ERROR: no [[pairs]] entries found; cannot verify metadata coverage"
         )
+    pairs = []
     for idx, chunk in enumerate(blocks, 1):
         where = "[[pairs]] block %d" % idx
         pair_id = parse_assigned_strings(chunk, "pair_id", where)
@@ -190,17 +145,20 @@ def workflow_sample_domain(text):
             raise SystemExit(
                 "ERROR: %s must declare exactly one non-empty pair_id" % where
             )
-        expected.add(pair_id[0])
+        values = {}
         for key in ("experiment", "control"):
-            values = parse_assigned_strings(chunk, key, where)
-            if len(values) > 1:
+            found = parse_assigned_strings(chunk, key, where)
+            if len(found) > 1:
                 raise SystemExit(
                     "ERROR: %s declares %s more than once" % (where, key)
                 )
-            for value in values:
-                if value:
-                    expected.add(value)
-    return sorted(expected)
+            values[key] = found[0] if found else ""
+        pairs.append({
+            "pair_id": pair_id[0],
+            "experiment": values["experiment"],
+            "control": values["control"],
+        })
+    return pairs
 
 
 def workflow_multi_antibody(text):
@@ -240,6 +198,22 @@ def workflow_path(argv):
     if not path.is_absolute():
         path = Path.cwd() / path
     return path.resolve()
+
+
+def metadata_format(path):
+    """Mirror the engine's case-sensitive extension dispatch."""
+    suffix = path.suffix
+    if suffix == ".json":
+        return "json"
+    if suffix == ".csv":
+        return "csv"
+    if suffix in (".tsv", ".txt", ""):
+        return "tab"
+    raise SystemExit(
+        "ERROR: metadata_file %s has unsupported extension '%s' "
+        "(engine supports .tsv, .txt, .csv, .json, or no extension)"
+        % (path, suffix)
+    )
 
 
 def check_duplicate_ids(resolved, sample_ids):
@@ -301,40 +275,26 @@ def parse_json_metadata(resolved):
     }
 
 
-def parse_tabular_metadata(resolved):
+def parse_tabular_metadata(resolved, kind):
     try:
         text = resolved.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise SystemExit(
             "ERROR: cannot read metadata_file %s: %s" % (resolved, exc)
         )
-    first = ""
-    for line in io.StringIO(text):
-        if line.strip():
-            first = line
-            break
-    if not first:
+    # Engine parity: empty lines and lines starting exactly with `#` are
+    # ignored; whitespace-only or indented `#` lines are records.
+    lines = [ln for ln in text.splitlines() if ln != "" and not ln.startswith("#")]
+    if not lines:
         raise SystemExit(
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
             % resolved
         )
-    # Delimiter selection mirrors scripts/metadata_antibodies.py (suffix first).
-    suffix = resolved.suffix.lower()
-    if suffix == ".csv" or (
-        suffix not in (".tsv", ".txt", "") and "," in first and "\t" not in first
-    ):
-        delimiter = ","
-    elif suffix == ".tsv" or suffix == ".txt" or "\t" in first:
-        delimiter = "\t"
-    elif "," in first:
-        delimiter = ","
-    else:
-        raise SystemExit(
-            "ERROR: cannot determine delimiter for %s (expected TSV or CSV with an 'antibody' column)"
-            % resolved
-        )
+    delimiter = "," if kind == "csv" else "\t"
     try:
-        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+        rows = list(csv.reader(
+            io.StringIO("\n".join(lines) + "\n"), delimiter=delimiter, strict=True
+        ))
     except csv.Error as exc:
         raise SystemExit(
             "ERROR: cannot parse metadata_file %s: %s" % (resolved, exc)
@@ -351,22 +311,25 @@ def parse_tabular_metadata(resolved):
             % (resolved, header)
         )
     antibody_col = header.index("antibody")
+    expected_fields = len(header)
     sample_ids = []
     antibody_values = []
-    for lineno, row in enumerate(rows[1:], start=2):
-        if not row or all(not cell.strip() for cell in row):
-            continue
-        sample = row[0].strip() if row else ""
+    for record, row in enumerate(rows[1:], start=2):
+        if len(row) != expected_fields:
+            raise SystemExit(
+                "ERROR: metadata_file %s record %d has %d fields, expected %d"
+                % (resolved, record, len(row), expected_fields)
+            )
+        sample = row[0].strip()
         if not sample:
             raise SystemExit(
-                "ERROR: metadata_file %s row %d has an empty sample id"
-                % (resolved, lineno)
+                "ERROR: metadata_file %s record %d has an empty sample id"
+                % (resolved, record)
             )
         sample_ids.append(sample)
-        if antibody_col < len(row):
-            value = row[antibody_col].strip()
-            if value:
-                antibody_values.append(value)
+        value = row[antibody_col].strip()
+        if value:
+            antibody_values.append(value)
     check_duplicate_ids(resolved, sample_ids)
     return {
         "sample_ids": sample_ids,
@@ -376,9 +339,34 @@ def parse_tabular_metadata(resolved):
 
 
 def check_metadata_table(resolved):
-    if resolved.suffix.lower() == ".json":
+    kind = metadata_format(resolved)
+    if kind == "json":
         return parse_json_metadata(resolved)
-    return parse_tabular_metadata(resolved)
+    return parse_tabular_metadata(resolved, kind)
+
+
+def pair_coverage(pairs, actual_ids):
+    uncovered = []
+    allowed = set()
+    for pair in pairs:
+        pid = pair["pair_id"]
+        exp = pair["experiment"]
+        ctl = pair["control"]
+        for value in (pid, exp, ctl):
+            if value:
+                allowed.add(value)
+        if pid in actual_ids:
+            continue
+        needed = [value for value in (exp, ctl) if value]
+        if needed and all(value in actual_ids for value in needed):
+            continue
+        if needed:
+            alternative = " + ".join(needed)
+        else:
+            alternative = "experiment/control"
+        uncovered.append("%s (pair_id row or %s)" % (pid, alternative))
+    extra = sorted(actual_ids - allowed)
+    return uncovered, extra
 
 
 def main():
@@ -410,17 +398,17 @@ def main():
             "ERROR: metadata_file %s has no `antibody` column/key "
             "(no JSON row defines an `antibody` key)" % resolved
         )
-    expected = workflow_sample_domain(text)
+    pairs = workflow_pairs(text)
     actual = set(table["sample_ids"])
-    missing = sorted(set(expected) - actual)
-    extra = sorted(actual - set(expected))
-    if missing or extra:
+    uncovered, extra = pair_coverage(pairs, actual)
+    if uncovered or extra:
         raise SystemExit(
-            "ERROR: metadata_file %s rows do not match workflow sample ids: "
-            "missing [%s]; extra [%s] (rows must cover pair_ids and every "
-            "[[pairs]] pair_id/experiment/control value exactly; missing/extra "
-            "rows cause engine META-009/META-011 warnings)"
-            % (resolved, ", ".join(missing), ", ".join(extra))
+            "ERROR: metadata_file %s does not cover workflow pairs: "
+            "uncovered [%s]; extra [%s] (each pair needs its pair_id row, or "
+            "its experiment and control rows when pair_id is absent; extra "
+            "rows outside pair_id/experiment/control trigger engine "
+            "META-011 warnings)"
+            % (resolved, "; ".join(uncovered), ", ".join(extra))
         )
     if workflow_multi_antibody(text) and not table["antibody_values"]:
         raise SystemExit(
@@ -429,7 +417,7 @@ def main():
         )
     print(
         "OK: [workflow] and [config] metadata_file match (%s), expose antibody, "
-        "and cover %d workflow sample ids" % (wf_path, len(expected))
+        "and cover %d workflow pairs" % (wf_path, len(pairs))
     )
 
 

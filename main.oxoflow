@@ -9,14 +9,18 @@ name = "chipseq"
 version = "2.1.0"
 description = "ChIP-seq peak calling, QC and differential analysis — oxo-flow port of nf-core/chipseq"
 # Per-sample metadata table (the samplesheet analogue, upstream
-# samplesheet.csv): a TSV whose FIRST column is the sample id (matching
-# pair_ids and [[pairs]] pair_id/experiment/control values) with an `antibody`
-# column — see test/fixtures/samples.tsv. Required for EVERY run, including
-# multi_antibody = false: the engine validates the `meta.antibody` binding and
-# row coverage at plan time (missing/extra rows emit META-009/META-011
-# warnings; a missing/empty table fails planning). Values are used for
-# grouping only when multi_antibody = true. Keep this path identical to the
-# [config] metadata_file below.
+# samplesheet.csv): a metadata table (TSV/CSV with FIRST column sample id +
+# `antibody` column, or JSON list of objects with `sample`/`antibody` keys;
+# empty lines and lines starting with `#` are ignored) — see
+# test/fixtures/samples.tsv. Required for EVERY run, including
+# multi_antibody = false: the engine fails planning on a missing/empty table
+# or missing `antibody` column/key (or JSON `sample` key), while missing/extra
+# rows only warn META-009/META-011 (a missing row can silently drop that
+# sample from multi-antibody grouping). Run scripts/check_metadata_sync.py for
+# fail-closed pair coverage (pair_id row, or experiment+control rows when
+# pair_id is absent; extra ids outside those keys emit META-011). Values are
+# used for grouping only when multi_antibody = true. Keep this path identical
+# to the [config] metadata_file below.
 metadata_file = "test/fixtures/samples.tsv"
 # Only consulted when a --profile is merged: "fill" (default) lets a
 # profile set keys the workflow does not declare; "override" REPLACES
@@ -57,8 +61,8 @@ blacklist = "test/fixtures/references/blacklist.bed"
 bwa_index = "test/fixtures/references/bwa_index"
 raw_dir = "test/fixtures/raw"
 # Mirror of [workflow] metadata_file (required for every run; see above): the
-# multi-antibody IGV rule enumerates the current antibody set from this TSV so
-# stale consensus/ directories from removed samples cannot leak into IGV
+# multi-antibody IGV rule enumerates the current antibody set from this table
+# so stale consensus/ directories from removed samples cannot leak into IGV
 # sessions. Keep both paths in sync (scripts/check_metadata_sync.py).
 metadata_file = "test/fixtures/samples.tsv"
 

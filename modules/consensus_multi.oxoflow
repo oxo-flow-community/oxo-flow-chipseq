@@ -7,8 +7,9 @@
 # DISTINCT ANTIBODY via the engine's input_groups + metadata binding
 # (Traitome/oxo-flow #234):
 #
-#   [workflow] metadata_file = a TSV whose first column is the sample id
-#               (matching pair_ids) with an `antibody` column
+#   [workflow] metadata_file = metadata table (TSV/CSV with first-column
+#               sample id + `antibody` column, or JSON objects with
+#               `sample`/`antibody` keys); required for every run
 #   input_groups = [{ pattern = "results/.../{sample}...",
 #                     group_by = "meta.antibody" }]
 #
@@ -20,8 +21,9 @@
 #
 # Empty antibody cells (input/control samples) never form a group — the
 # consensus chain covers exactly the ChIP samples, like upstream.
-# Single-antibody and no-sheet runs keep the default rules in
-# modules/consensus.oxoflow (when = "... && !config.multi_antibody").
+# Single-antibody runs keep the default rules in modules/consensus.oxoflow
+# (when = "... && !config.multi_antibody"); every run still requires the
+# metadata table (see README; there is no metadata-free workflow).
 # In narrow_peak mode the *_narrow_multi rules below take over with the
 # upstream narrow_peak layout, exactly like the default *_narrow rules.
 

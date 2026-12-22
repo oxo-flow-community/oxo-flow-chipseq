@@ -285,6 +285,81 @@ def metadata_antibodies_supported_formats_and_failclosed():
 
 
 @test
+def metadata_antibodies_engine_parity_and_hardening_guard():
+    script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+    def run(args):
+        return subprocess.run(
+            [sys.executable, str(script)] + list(args),
+            capture_output=True, text=True, timeout=60,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="chip-ab-parity-") as tmp:
+        root = Path(tmp)
+        valid = "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"
+        for name, content in (
+            ("comments.tsv",
+             "\n# cohort\nsample\tantibody\n# note\nIP1\tH3K4me3\n\nCTRL1\t\"\"\n"),
+            ("comments.csv",
+             "# cohort\nsample,antibody\n# note\nIP1,H3K4me3\nCTRL1,\"\"\n"),
+            ("plain", valid),
+            ("plain.txt", valid),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode == 0 and "H3K4me3" in proc.stdout, (
+                name, proc.stdout, proc.stderr
+            )
+        for name, content in (
+            ("meta.dat", valid),
+            ("meta.TSV", valid),
+            ("plain_comma", "sample,antibody\nIP1,H3K4me3\n"),
+            ("meta.txt", "sample,antibody\nIP1,H3K4me3\n"),
+            ("meta.csv", valid),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode != 0, (name, proc.stdout, proc.stderr)
+        for name, content, needle in (
+            ("nosample.json", json.dumps([{"antibody": "H3K4me3"}]),
+             "missing or empty 'sample' key"),
+            ("nonobject.json", json.dumps(["antibody"]), "is not an object"),
+            ("dup.tsv", "sample\tantibody\nIP1\tH3K4me3\nIP1\tH3K4me3\n",
+             "duplicate sample id"),
+            ("emptysample.tsv", "sample\tantibody\n\tH3K4me3\n",
+             "empty sample id"),
+            ("badfields.tsv", "sample\tantibody\nIP1\tH3K4me3\textra\n",
+             "expected 2"),
+            ("indented.tsv", "  # note\n" + valid, "no 'antibody' header column"),
+            ("spaceblank.tsv", "   \n" + valid, "no 'antibody' header column"),
+            ("noab.json", json.dumps([{"sample": "IP1"}]),
+             "no 'antibody' key"),
+        ):
+            path = root / name
+            path.write_text(content, encoding="utf-8")
+            proc = run([str(path)])
+            assert proc.returncode != 0 and needle in proc.stderr, (
+                name, proc.stdout, proc.stderr
+            )
+        bad = root / "badutf8.tsv"
+        bad.write_bytes(b"sample\tanti\xffbody\nIP1\tH3K4me3\n")
+        proc = run([str(bad)])
+        assert proc.returncode != 0 and "cannot read metadata_file" in proc.stderr, proc.stderr
+        assert "Traceback" not in proc.stderr, proc.stderr
+
+        # Optional expected-sample check fails closed on missing rows.
+        path = root / "valid.tsv"
+        path.write_text(valid, encoding="utf-8")
+        proc = run([str(path), "--expected-samples", "IP1,CTRL1"])
+        assert proc.returncode == 0 and "H3K4me3" in proc.stdout, (proc.stdout, proc.stderr)
+        proc = run([str(path), "--expected-samples", "IP1,CTRL1,S1_REP2"])
+        assert proc.returncode != 0, proc.stdout
+        assert "missing metadata rows for required sample(s): S1_REP2" in proc.stderr, proc.stderr
+
+
+@test
 def bamtools_filter_excludes_flags_blacklist_and_mutation():
     with tempfile.TemporaryDirectory(prefix="chip-bamtools-") as tmp:
         ws, bin_dir, env = _setup(tmp)
@@ -862,7 +937,7 @@ def fai_required_on_default_path_docs_and_plan_guard():
             "main.oxoflow fai comment must state the default-path requirement"
         )
         reqs = metadata_obj["installation"]["requirements"]
-        fai_reqs = [r for r in reqs if "fai" in r]
+        fai_reqs = [r for r in reqs if re.search(r"\bfai\b", r)]
         assert len(fai_reqs) == 1, fai_reqs
         req = _norm_ws(fai_reqs[0])
         assert "required on the default path" in req.lower(), req
@@ -886,7 +961,7 @@ def fai_required_on_default_path_docs_and_plan_guard():
     _assert_rejected(check, bad_readme, metadata, main_text)
     bad_meta = json.loads(json.dumps(metadata))
     for idx, req in enumerate(bad_meta["installation"]["requirements"]):
-        if "fai" in req:
+        if re.search(r"\bfai\b", req):
             bad_meta["installation"]["requirements"][idx] = (
                 "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)"
             )
@@ -1194,7 +1269,7 @@ def metadata_sync_helper_path_and_json_edges():
             ('[{"sample": "S1", "antibody": "H3K4me3"}, {"sample": "S1"}]',
              "duplicate sample id"),
             ('[{"sample": "S2", "antibody": "H3K4me3"}]',
-             "rows do not match workflow sample ids"),
+             "extra [S2]"),
             ('[]', "is empty"),
             ('{bad json', "cannot read/parse JSON"),
         ):
@@ -1239,7 +1314,7 @@ def metadata_sync_roster_delimiter_and_utf8_guard():
 
         meta.write_text("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n", encoding="utf-8")
         proc = run_sync([str(wf)], cwd=H.ROOT)
-        assert proc.returncode == 0 and "cover 2 workflow sample ids" in proc.stdout, (
+        assert proc.returncode == 0 and "cover 2 workflow pairs" in proc.stdout, (
             proc.stdout, proc.stderr
         )
 
@@ -1249,17 +1324,20 @@ def metadata_sync_roster_delimiter_and_utf8_guard():
                         encoding="utf-8")
         proc = run_sync([str(wf)], cwd=H.ROOT)
         assert proc.returncode != 0, proc.stdout
-        assert "missing [CTRL1, IP1]" in proc.stderr and "extra [" in proc.stderr, proc.stderr
+        assert "uncovered [" in proc.stderr and "extra [" in proc.stderr, proc.stderr
+        assert "IP1" in proc.stderr and "CTRL1" in proc.stderr and "S1_REP1" in proc.stderr, proc.stderr
 
         for content, needle in (
             ("sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\nEXTRA\t\n", "extra [EXTRA]"),
-            ("sample\tantibody\nIP1\tH3K4me3\n", "missing [CTRL1]"),
+            ("sample\tantibody\nIP1\tH3K4me3\n", "uncovered ["),
             ("sample\tantibody\nIP1\tH3K4me3\nIP1\tH3K4me3\nCTRL1\t\n",
              "duplicate sample id"),
         ):
             meta.write_text(content, encoding="utf-8")
             proc = run_sync([str(wf)], cwd=H.ROOT)
             assert proc.returncode != 0 and needle in proc.stderr, (content, proc.stderr)
+            if needle == "uncovered [":
+                assert "CTRL1" in proc.stderr, proc.stderr
 
         # Delimiter selection matches metadata_antibodies.py: suffix first, so a
         # .tsv with a comma header and a .csv with a tab header both fail.
@@ -1296,6 +1374,82 @@ def metadata_sync_roster_delimiter_and_utf8_guard():
             )
             assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (
                 fname, ab.stdout, ab.stderr
+            )
+
+        # Engine-parity comment/blank handling: empty lines and lines starting
+        # exactly with '#' are ignored by the engine and both helpers.
+        write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+        meta.write_bytes(
+            b"\n# cohort\nsample\tantibody\n# note\nIP1\tH3K4me3\n\nCTRL1\t\"\"\n"
+        )
+        proc = run_sync([str(wf)], cwd=H.ROOT)
+        assert proc.returncode == 0 and "OK:" in proc.stdout, (proc.stdout, proc.stderr)
+        # Indented comments / whitespace-only lines are records to the engine
+        # and must not be silently accepted by either helper.
+        for name, content in (
+            ("indented.tsv", "  # note\nsample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"),
+            ("spaceblank.tsv", "   \nsample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"),
+        ):
+            write_workflow(wf, "samples.tsv", ["IP1", "CTRL1"], pairs)
+            (root / "samples.tsv").write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf)], cwd=H.ROOT)
+            assert proc.returncode != 0, (name, content, proc.stdout, proc.stderr)
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / "samples.tsv")],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert ab.returncode != 0, (name, ab.stdout, ab.stderr)
+
+        # Extension dispatch is case-sensitive like the engine: .tsv/.txt/none
+        # are tab, .csv is comma, unknown extensions are unsupported.
+        tab_ok = "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n"
+        comma_ok = "sample,antibody\nIP1,H3K4me3\nCTRL1,\"\"\n"
+        for fname, content, should_pass in (
+            ("samples", tab_ok, True),
+            ("samples", comma_ok, False),
+            ("samples.txt", tab_ok, True),
+            ("samples.txt", comma_ok, False),
+            ("samples.csv", comma_ok, True),
+            ("samples.csv", tab_ok, False),
+            ("samples.dat", tab_ok, False),
+            ("samples.TSV", tab_ok, False),
+        ):
+            wf_ext = root / "ext.oxoflow"
+            write_workflow(wf_ext, fname, ["IP1", "CTRL1"], pairs)
+            (root / fname).write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf_ext)], cwd=H.ROOT)
+            assert (proc.returncode == 0) == should_pass, (
+                fname, should_pass, proc.stdout, proc.stderr
+            )
+            ab = subprocess.run(
+                [sys.executable, str(antibodies_py), str(root / fname)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert (ab.returncode == 0) == should_pass, (
+                fname, should_pass, ab.stdout, ab.stderr
+            )
+
+        # Engine pair-coverage lookup: pair PAIR1 (experiment IP1, control
+        # CTRL1) is covered by its pair_id row OR by IP1 + CTRL1 rows; both
+        # are accepted, while missing control or extra ids fail closed.
+        wf_cov = root / "cov.oxoflow"
+        cov_pairs = [("PAIR1", "IP1", "CTRL1"), ("CTRL1", "CTRL1", "")]
+        write_workflow(wf_cov, "samples.tsv", ["PAIR1", "CTRL1"], cov_pairs)
+        for label, content, should_pass in (
+            ("IP1+CTRL1", "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("PAIR1+CTRL1", "sample\tantibody\nPAIR1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("PAIR1+IP1+CTRL1",
+             "sample\tantibody\nPAIR1\tH3K4me3\nIP1\tH3K4me3\nCTRL1\t\"\"\n", True),
+            ("IP1 only", "sample\tantibody\nIP1\tH3K4me3\n", False),
+            ("PAIR1+IP1 no CTRL",
+             "sample\tantibody\nPAIR1\tH3K4me3\nIP1\tH3K4me3\n", False),
+            ("extra X",
+             "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\"\"\nX\tH3K4me3\n", False),
+        ):
+            (root / "samples.tsv").write_text(content, encoding="utf-8")
+            proc = run_sync([str(wf_cov)], cwd=H.ROOT)
+            assert (proc.returncode == 0) == should_pass, (
+                label, should_pass, proc.stdout, proc.stderr
             )
 
         # Invalid UTF-8 must fail with an actionable ERROR, not a traceback.
@@ -1375,6 +1529,17 @@ def tool_version_claims_and_divergences_guard():
         ):
             row = next((ln for ln in readme_text.splitlines() if ln.startswith(row_start)), "")
             assert row and upstream_note in row, (row_start, upstream_note, row[:160])
+        # Wording nit: scripts import four R libraries (+ r-base); PHANTOM is
+        # not a divergence (upstream pins the same phantompeakqualtools=1.2.2).
+        imports = set()
+        for rel in ("scripts/plot_macs3_qc.r", "scripts/plot_homer_annotatepeaks.r"):
+            imports.update(re.findall(
+                r"library\(([A-Za-z0-9_.]+)\)", _read(H.ROOT / rel)
+            ))
+        assert imports == {"optparse", "ggplot2", "reshape2", "scales"}, imports
+        assert "four R packages their scripts import" in rn
+        assert "five R packages" not in rn
+        assert "`PHANTOM_PEAK_QUALTOOLS` installs" not in readme_text
 
     check(readme, metadata, envs)
 
@@ -1415,7 +1580,7 @@ def quickstart_metadata_recipe_and_roster_guard():
         assert "[workflow]" in block and "[config]" in block
         assert 'pair_ids = ["IP1", "CTRL1"]' in block
         samples = re.search(
-            r"for\s+this single-antibody cohort\):.*?```text\n(.*?)```",
+            r"for\s+this(?:\s+single-antibody)?\s+cohort\):.*?```text\n(.*?)```",
             readme_text, re.S,
         )
         assert samples, "quickstart samples.tsv example missing"
@@ -1436,8 +1601,19 @@ def quickstart_metadata_recipe_and_roster_guard():
         assert not re.search(r"inert when", main_text, re.I), "main.oxoflow still calls metadata_file inert"
         assert "required for every run" in main_text.lower()
         assert "without a metadata table" not in main_text
+        assert "a TSV whose" not in main_text
         reqs = " ".join(metadata_obj["installation"]["requirements"])
         assert "metadata_file" in reqs and "required for every run" in reqs.lower(), reqs
+        # Engine row misses/extras are warnings (and can drop samples from
+        # multi-antibody grouping); only check_metadata_sync is fail-closed.
+        assert "failing closed when the `antibody` column/key, JSON `sample` key, or required sample rows are missing" not in rn
+        assert "missing/extra sample rows only warn" in rn, "docs must state engine removes only warn on row misses"
+        assert "may silently drop" in rn and "check_metadata_sync.py" in rn
+        assert "fail-closed preflight" in rn
+        assert "missing replicate row" in rn and "by itself" in rn
+        cm = _read(H.ROOT / "modules" / "consensus_multi.oxoflow")
+        assert "TSV/CSV" in cm and "JSON" in cm, cm[:600]
+        assert "no-sheet" not in cm and "a TSV whose" not in cm
 
     check(readme, main_src, metadata)
 
@@ -1470,7 +1646,8 @@ def quickstart_metadata_recipe_and_roster_guard():
             for read in (1, 2):
                 H.write_fastq_gz(raw / ("%s.Lb_R%d.fastq.gz" % (pair, read)), ["r1", "r2"])
         (ws / "samples.tsv").write_text(
-            "sample\tantibody\nIP1\tH3K4me3\nCTRL1\t\n", encoding="utf-8"
+            "# cohort\n\nsample\tantibody\n# IP\nIP1\tH3K4me3\n# control\nCTRL1\t\"\"\n",
+            encoding="utf-8",
         )
         text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
         text = text.replace(
@@ -1515,7 +1692,7 @@ def quickstart_metadata_recipe_and_roster_guard():
             encoding="utf-8",
         )
         proc = subprocess.run(sync, cwd=str(ws), capture_output=True, text=True, timeout=60)
-        assert proc.returncode != 0 and "rows do not match workflow sample ids" in proc.stderr, (
+        assert proc.returncode != 0 and "does not cover workflow pairs" in proc.stderr, (
             proc.stdout, proc.stderr
         )
         proc = subprocess.run(

@@ -3,22 +3,33 @@
 
 The multi-antibody IGV rule needs the distinct non-empty values of the
 engine's `antibody` metadata column without re-scanning stale result
-directories. This helper accepts the formats the oxo-flow metadata_file
-loader supports:
-
-  - TSV (default or .tsv/.txt): tab-delimited, header row required; the
+directories. This helper mirrors the engine's metadata loader:
+  - TSV (default, `.tsv`/`.txt`): tab-delimited, header row required; the
     first column is the sample id and a header column named `antibody`
     holds the antibody value (column position is not fixed);
-  - CSV (.csv): comma-delimited, same header rule;
-  - JSON (.json): list of objects; each object's `antibody` key is used.
+  - CSV (`.csv`): comma-delimited, same header rule;
+  - JSON (`.json`): list of objects, each with non-empty `sample` and an
+    `antibody` key;
+  - empty lines and lines starting exactly with `#` are ignored; other
+    extensions are unsupported (case-sensitive);
+  - every data row must carry a non-empty sample id; duplicate sample ids
+    and inconsistent field counts fail closed.
+Rows with an empty antibody value (controls/inputs) are skipped. The output
+is the sorted unique antibody set, one per line. Missing files, unsupported
+formats, unreadable/invalid-UTF-8 tables, tables without an `antibody`
+column/key or with zero non-empty antibody values, and missing
+`--expected-samples` ids (when supplied by a workflow-aware caller) fail
+closed with a clear non-zero exit.
 
-Rows with an empty antibody value (controls/inputs) are skipped. The
-output is the sorted unique antibody set, one per line. Missing files,
-files without an `antibody` column/key, or tables with zero antibody rows
-fail closed with a clear non-zero exit.
+This helper can validate table shape and the ids it is given, but it does
+not know the workflow pair domain; use `scripts/check_metadata_sync.py` as the
+fail-closed preflight for pair coverage (the engine itself only warns
+META-009/META-011 on missing/extra rows and may drop a missing sample from
+multi-antibody grouping).
 """
 import argparse
 import csv
+import io
 import json
 import sys
 from pathlib import Path
@@ -29,75 +40,131 @@ def fail(msg):
     sys.exit(1)
 
 
-def read_tsv_or_csv(path, delimiter):
-    with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-        rows = list(csv.reader(fh, delimiter=delimiter))
+def metadata_format(path):
+    suffix = path.suffix
+    if suffix == ".json":
+        return "json"
+    if suffix == ".csv":
+        return "csv"
+    if suffix in (".tsv", ".txt", ""):
+        return "tab"
+    fail(
+        f"metadata_file {path} has unsupported extension '{suffix}' "
+        "(engine supports .tsv, .txt, .csv, .json, or no extension)"
+    )
+
+
+def check_duplicates(path, sample_ids):
+    seen = set()
+    dups = []
+    for sample_id in sample_ids:
+        if sample_id in seen and sample_id not in dups:
+            dups.append(sample_id)
+        seen.add(sample_id)
+    if dups:
+        fail(f"{path} has duplicate sample id(s): {', '.join(sorted(dups))}")
+
+
+def read_tsv_or_csv(path, kind):
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        fail(f"cannot read metadata_file {path}: {exc}")
+    lines = [ln for ln in text.splitlines() if ln != "" and not ln.startswith("#")]
+    if not lines:
+        fail(f"{path} is empty (expected a header row with an 'antibody' column)")
+    delimiter = "," if kind == "csv" else "\t"
+    try:
+        rows = list(csv.reader(
+            io.StringIO("\n".join(lines) + "\n"), delimiter=delimiter, strict=True
+        ))
+    except csv.Error as exc:
+        fail(f"cannot parse metadata_file {path}: {exc}")
     if not rows:
         fail(f"{path} is empty (expected a header row with an 'antibody' column)")
     header = [h.strip() for h in rows[0]]
     if "antibody" not in header:
         fail(f"{path} has no 'antibody' header column (headers: {header})")
     col = header.index("antibody")
+    expected_fields = len(header)
+    sample_ids = []
     values = []
-    for lineno, row in enumerate(rows[1:], start=2):
-        if not row or all(not c.strip() for c in row):
-            continue
-        if col >= len(row):
-            continue  # empty trailing cell = control / input row
+    for record, row in enumerate(rows[1:], start=2):
+        if len(row) != expected_fields:
+            fail(
+                f"{path} record {record} has {len(row)} fields, expected "
+                f"{expected_fields}"
+            )
+        sample = row[0].strip()
+        if not sample:
+            fail(f"{path} record {record} has an empty sample id")
+        sample_ids.append(sample)
         val = row[col].strip()
         if val:
             values.append(val)
-    return values
+    check_duplicates(path, sample_ids)
+    return sample_ids, values
 
 
 def read_json(path):
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        fail(f"cannot parse JSON metadata_file {path}: {exc}")
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
     if not isinstance(data, list):
         fail(f"{path} must be a JSON list of objects")
+    if not data:
+        fail(f"{path} is empty (expected a list of objects with 'sample' and 'antibody' keys)")
+    sample_ids = []
     values = []
     found_key = False
-    for row in data:
+    for idx, row in enumerate(data, 1):
         if not isinstance(row, dict):
-            fail(f"{path} contains a non-object row")
+            fail(f"{path} row {idx} is not an object")
+        sample = row.get("sample")
+        if not isinstance(sample, str) or not sample.strip():
+            fail(f"{path} row {idx} has a missing or empty 'sample' key")
+        sample_ids.append(sample.strip())
         if "antibody" in row:
             found_key = True
-        val = str(row.get("antibody", "") or "").strip()
+        raw = row.get("antibody")
+        val = "" if raw is None else str(raw).strip()
         if val:
             values.append(val)
+    check_duplicates(path, sample_ids)
     if not found_key:
         fail(f"{path} has no 'antibody' key in any metadata row")
-    return values
+    return sample_ids, values
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("metadata_file", help="metadata_file TSV/CSV/JSON path")
+    ap.add_argument(
+        "--expected-samples",
+        default="",
+        help="comma-separated sample ids that must have a metadata row "
+             "(optional workflow-aware fail-closed check)",
+    )
     args = ap.parse_args()
     path = Path(args.metadata_file)
     if not path.exists():
         fail(f"metadata_file does not exist: {path}")
-    suffix = path.suffix.lower()
-    if suffix == ".json":
-        values = read_json(path)
+    if not path.is_file():
+        fail(f"metadata_file is not a regular file: {path}")
+    kind = metadata_format(path)
+    if kind == "json":
+        sample_ids, values = read_json(path)
     else:
-        first = ""
-        with open(path, "r", encoding="utf-8-sig") as fh:
-            for line in fh:
-                if line.strip():
-                    first = line
-                    break
-        if suffix == ".csv" or (suffix not in (".tsv", ".txt", "") and "," in first and "\t" not in first):
-            delimiter = ","
-        elif suffix == ".tsv" or suffix == ".txt" or "\t" in first:
-            delimiter = "\t"
-        elif "," in first:
-            delimiter = ","
-        else:
-            fail(f"cannot determine delimiter for {path} (expected TSV or CSV with an 'antibody' column)")
-        values = read_tsv_or_csv(path, delimiter)
+        sample_ids, values = read_tsv_or_csv(path, kind)
+    if args.expected_samples:
+        expected = [s.strip() for s in args.expected_samples.split(",") if s.strip()]
+        missing = [s for s in expected if s not in set(sample_ids)]
+        if missing:
+            fail(
+                f"{path} is missing metadata rows for required sample(s): "
+                f"{', '.join(missing)}"
+            )
     uniq = sorted(set(values))
     if not uniq:
         fail(f"{path} contains no non-empty antibody values")
