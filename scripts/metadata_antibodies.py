@@ -9,8 +9,9 @@ directories. This helper mirrors the engine's metadata loader:
     holds the antibody value (column position is not fixed);
   - CSV (`.csv`): comma-delimited, same header rule;
   - JSON (`.json`): strict UTF-8 without BOM, list of objects, each with
-    non-empty `sample` and an `antibody` key; null values anywhere are
-    rejected (matching the engine's JSON-to-TOML loader);
+    non-empty `sample` and an `antibody` key; null values anywhere and
+    duplicate object keys are rejected (matching the engine's JSON-to-TOML
+    loader);
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
     empty lines and lines starting exactly with `#`;
@@ -125,6 +126,15 @@ def reject_json_constant(name):
     raise ValueError("non-standard JSON constant %s" % name)
 
 
+def reject_duplicate_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key: %s" % key)
+        result[key] = value
+    return result
+
+
 def read_json(path):
     try:
         raw = path.read_bytes()
@@ -140,7 +150,11 @@ def read_json(path):
     except UnicodeDecodeError as exc:
         fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
     try:
-        data = json.loads(text, parse_constant=reject_json_constant)
+        data = json.loads(
+            text,
+            parse_constant=reject_json_constant,
+            object_pairs_hook=reject_duplicate_json_keys,
+        )
     except ValueError as exc:
         fail(f"cannot read/parse JSON metadata_file {path}: {exc}")
     if not isinstance(data, list):
