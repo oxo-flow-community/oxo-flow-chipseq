@@ -3029,6 +3029,150 @@ print("fallback tomllib parity OK")
     )
 
 
+@test
+def metadata_antibody_charset_engine_parity():
+    """Antibody values outside the engine's multi-antibody wildcard safe
+    default character set (engine 0.38.0 planning error text:
+    ^[A-Za-z0-9._/-]+$) must be rejected by both helpers fail-closed
+    (no rc-0-then-engine-fail) and accepted when inside the set."""
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-charset-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw",
+                       target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.json"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        json_path = ws / "samples.json"
+        tsv_path = ws / "samples.tsv"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+        def write_json(value):
+            rows = [{"sample": s, "antibody": (value if i < 2 else "")}
+                    for i, s in enumerate(samples)]
+            json_path.write_text(json.dumps(rows), encoding="utf-8")
+
+        def write_tsv(value):
+            tsv_path.write_text(
+                "sample\tantibody\n"
+                + "".join(
+                    "%s\t%s\n" % (s, (value if i < 2 else ""))
+                    for i, s in enumerate(samples)),
+                encoding="utf-8",
+            )
+
+        def run_sync():
+            return subprocess.run(
+                [sys.executable, str(sync_script), "main.oxoflow",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=60,
+            )
+
+        def run_ab(path=None, script=None):
+            return subprocess.run(
+                [sys.executable, str(script or ab_script),
+                 str(path or json_path)],
+                cwd=str(ws), capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine():
+            return subprocess.run(
+                [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        # Values the engine's wildcard planner rejects (empirically probed
+        # against engine 0.38.0; it prints the safe set in the error).
+        bad_values = ("a b", "H3K4:me3", " x", "x ", "a+b", "a,b", "a;b",
+                      "a'b", 'a"b', "a|b", "a$b", "h\xe9llo", "a\x00b")
+        for value in bad_values:
+            write_json(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            assert "safe default character set" in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0, (value, sync.stdout, sync.stderr)
+            assert "safe default character set" in sync.stderr, (
+                value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode != 0 and (
+                "safe default character set" in engine.stderr
+                or "Wildcard 'antibody'" in engine.stderr
+            ), (value, engine.stderr[-1500:])
+
+        # TSV/CSV path parity: unsafe or whitespace-padded cells are
+        # rejected with no silent strip() normalization.
+        for value in ("a b", " x", "x ", "H3K4:me3", "   "):
+            write_tsv(value)
+            ab = run_ab(tsv_path)
+            assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                value, sync.stdout, sync.stderr)
+
+        # Values inside the engine's safe set pass helpers and engine alike.
+        for value in ("H3K4me3", "a/b", "a.b", "a_b", "a-b", ".", "-", "_",
+                      "NFkB_p65-1.0/rep2"):
+            write_json(value)
+            ab = run_ab()
+            assert ab.returncode == 0 and ab.stdout.split() == [value], (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                value, sync.stdout, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+
+        # Mutation: disabling the safe-set guard flips metadata_antibodies
+        # back to accepting 'a b', proving the guard (not strip()) is what
+        # the rejection tests above exercise.
+        mutated = ws / "mutated_ab.py"
+        src = ab_script.read_text(encoding="utf-8")
+        needle = "if value and not ANTIBODY_SAFE_RE.match(value):"
+        assert needle in src, src[:2000]
+        mutated.write_text(src.replace(needle, "if False:"), encoding="utf-8")
+        write_json("a b")
+        m = run_ab(script=mutated)
+        assert m.returncode == 0 and m.stdout.splitlines() == ["a b"], (
+            m.stdout, m.stderr)
+
+        # Same mutation applied to a copy of check_metadata_sync.py: the
+        # helper must then accept what the real helper rejects. The copy
+        # resolves the vendored _tomllib fallback from its own directory,
+        # so that package is staged beside it for pre-3.11 interpreters.
+        mutated_sync = ws / "mutated_sync.py"
+        shutil.copytree(str(H.ROOT / "scripts" / "_tomllib"),
+                        str(ws / "_tomllib"))
+        sync_src = sync_script.read_text(encoding="utf-8")
+        assert needle in sync_src, sync_src[:2000]
+        mutated_sync.write_text(
+            sync_src.replace(needle, "if False:"), encoding="utf-8")
+        ms = subprocess.run(
+            [sys.executable, str(mutated_sync), "main.oxoflow",
+             "--profile", "multi_antibody"],
+            cwd=str(ws), capture_output=True, text=True, timeout=60,
+        )
+        assert ms.returncode == 0 and "OK:" in ms.stdout, (
+            ms.stdout, ms.stderr)
+
+
 def main():
     failed = 0
     for fn in TESTS:

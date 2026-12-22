@@ -1,4 +1,4 @@
-# README fidelity table: bwa 0.7.17 + samtools 1.17. NOT the docker tag's 0.7.18 — bwa 0.7.18 aborts on the shipped fixture index ('SA-BWT inconsistency: seq_len is not the same', live run 2026-12-13).
+# README fidelity table: bwa 0.7.17 + samtools 1.17. NOT the docker tag's 0.7.18 — bwa 0.7.18 aborts on the shipped fixture index ('SA-BWT inconsistency: seq_len is not the same', observed with the real tool 2026-12-13).
 name: bwa-mem
 channels:
   - conda-forge

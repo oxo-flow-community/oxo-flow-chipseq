@@ -56,7 +56,14 @@ outside signed 64-bit range, and nesting deeper than 64 levels (catching
 integers; JSON floating-point numbers (including raw `-0`, which the
 engine treats as float `-0.0`), arrays, and objects are rejected
 conservatively (the engine accepts float antibodies and is canonical for
-their formatting). These
+their formatting). Tabular `antibody` cells and JSON `antibody` strings must
+additionally match the engine's multi-antibody wildcard-planning safe default
+character set `^[A-Za-z0-9._/-]+$` (the engine states this set in its
+planning error): values with spaces, colons, quotes, non-ASCII letters, etc.
+pass metadata loading but fail multi-antibody planning, so they are rejected
+here instead of reporting a sync-OK run the engine would refuse;
+leading/trailing whitespace is never silently stripped into a different
+value. These
 conservative limits can reject some engine-accepted edge forms; the engine
 remains canonical. Exit code 0 means the paths match, the table is readable
 and exposes antibody, pair coverage and extra-row checks pass, and the
@@ -67,8 +74,34 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 from pathlib import Path
+
+# The engine's multi-antibody wildcard planner interpolates each distinct
+# antibody value into rule paths and validates it against its safe default
+# character set. Engine 0.38.0 states the set directly in its planning error
+# ("Wildcard 'antibody' has value ... outside the safe default character set
+# (^[A-Za-z0-9._/-]+$)"). Values outside it pass metadata loading but fail
+# planning with rc!=0, so this helper rejects them up front instead of
+# reporting a sync-OK run that the engine would refuse. Because no whitespace
+# is in the set, leading/trailing whitespace can no longer be silently
+# stripped into a different (engine-accepted) value. Empty values stay
+# allowed (rows without an antibody are skipped). Like the float-antibody
+# rejection, this is unconditional and conservative: the engine only enforces
+# the set during multi-antibody planning, but the helper is documented as a
+# conservative fail-closed subset.
+ANTIBODY_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+
+def check_antibody_charset(value, where):
+    """Fail closed on antibody strings the engine's wildcard planner rejects."""
+    if value and not ANTIBODY_SAFE_RE.match(value):
+        raise ValueError(
+            "string %r is outside the engine's safe default character set "
+            "^[A-Za-z0-9._/-]+$ (multi-antibody wildcard planning rejects "
+            "it; use only A-Z a-z 0-9 . _ / - characters)" % (value,)
+        )
 
 if sys.version_info >= (3, 11):
     import tomllib as _tomllib
@@ -480,8 +513,11 @@ def validate_json_document(value, where="metadata"):
 def json_antibody_text(value, where):
     """Convert a supported JSON antibody scalar; reject floats/containers."""
     if isinstance(value, str):
-        text = value.strip()
-        return text or None
+        try:
+            check_antibody_charset(value, where)
+        except ValueError as exc:
+            raise ValueError("`antibody` at %s %s" % (where, exc))
+        return value or None
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
@@ -681,8 +717,16 @@ def parse_tabular_metadata(resolved, kind):
                 % (resolved, record)
             )
         sample_ids.append(sample)
-        value = row[antibody_col].strip()
+        value = row[antibody_col]
         if value:
+            try:
+                check_antibody_charset(
+                    value, "record %d" % record)
+            except ValueError as exc:
+                raise SystemExit(
+                    "ERROR: metadata_file %s antibody column %s"
+                    % (resolved, exc)
+                )
             antibody_values.append(value)
     check_duplicate_ids(resolved, sample_ids)
     return {

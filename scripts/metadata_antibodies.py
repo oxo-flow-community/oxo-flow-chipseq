@@ -21,6 +21,16 @@ conservative fail-closed validation:
     conservatively (the engine accepts float antibodies and is canonical for
     their formatting). This is a conservative fail-closed subset; the engine
     is the canonical metadata validator and may accept additional edge forms;
+  - antibody string values (TSV/CSV cells and JSON strings) must also match
+    the engine's multi-antibody wildcard-planning safe default character set
+    `^[A-Za-z0-9._/-]+$` (the engine states this set in its planning error).
+    Values containing spaces, colons, quotes, non-ASCII letters, etc. pass
+    metadata loading but fail multi-antibody planning with rc!=0, so they
+    are rejected here up front; leading/trailing whitespace is therefore
+    never silently stripped into a different value. The engine only enforces
+    the set during multi-antibody planning, so this check is conservative
+    (a single-antibody run could accept such a label); renaming the antibody
+    to `[A-Za-z0-9._/-]` characters always satisfies both;
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
     empty lines and lines starting exactly with `#`;
@@ -44,12 +54,36 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 MAX_JSON_DEPTH = 64
 JSON_INT_MIN = -(1 << 63)
 JSON_INT_MAX = (1 << 63) - 1
+
+# The engine's multi-antibody wildcard planner interpolates each distinct
+# antibody value into rule paths and validates it against its safe default
+# character set. Engine 0.38.0 states the set directly in its planning error
+# ("Wildcard 'antibody' has value ... outside the safe default character set
+# (^[A-Za-z0-9._/-]+$)"). Values outside it pass metadata loading but fail
+# planning with rc!=0, so this helper rejects them up front too. Because no
+# whitespace is in the set, leading/trailing whitespace can no longer be
+# silently stripped into a different (engine-accepted) value. Empty values
+# stay allowed (rows without an antibody are skipped). This is unconditional
+# and conservative: the engine only enforces the set during multi-antibody
+# planning, but the helper is documented as a conservative fail-closed subset.
+ANTIBODY_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+
+def check_antibody_charset(value, where):
+    """Fail closed on antibody strings the engine's wildcard planner rejects."""
+    if value and not ANTIBODY_SAFE_RE.match(value):
+        raise ValueError(
+            "string %r is outside the engine's safe default character set "
+            "^[A-Za-z0-9._/-]+$ (multi-antibody wildcard planning rejects "
+            "it; use only A-Z a-z 0-9 . _ / - characters)" % (value,)
+        )
 
 
 def fail(msg):
@@ -116,8 +150,12 @@ def read_tsv_or_csv(path, kind):
         if not sample:
             fail(f"{path} record {record} has an empty sample id")
         sample_ids.append(sample)
-        val = row[col].strip()
+        val = row[col]
         if val:
+            try:
+                check_antibody_charset(val, "record %d" % record)
+            except ValueError as exc:
+                fail(f"{path} antibody column {exc}")
             values.append(val)
     check_duplicates(path, sample_ids)
     return sample_ids, values
@@ -188,8 +226,11 @@ def validate_json_document(value, where="metadata"):
 def json_antibody_text(value, where):
     """Convert a supported JSON antibody scalar; reject floats/containers."""
     if isinstance(value, str):
-        text = value.strip()
-        return text or None
+        try:
+            check_antibody_charset(value, where)
+        except ValueError as exc:
+            raise ValueError("`antibody` at %s %s" % (where, exc))
+        return value or None
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
