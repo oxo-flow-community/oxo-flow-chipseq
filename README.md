@@ -298,7 +298,7 @@ the multi-antibody section for cohort edits.
 | `blacklist` | "test/fixtures/references/blacklist.bed" | path; BED; interpreted per `blacklist_mode` (true blacklist for `exclude`, include-regions for `include`) |
 | `bwa_index` | "test/fixtures/references/bwa_index" | directory; BWA index files (*.amb, *.ann, *.bwt, *.pac, *.sa); `bwa_mem` locates the index via `find` |
 | `raw_dir` | "test/fixtures/raw" | directory; reads at `<raw_dir>/{pair_id}.{library}_R{1,2}.fastq.gz` (legacy `{pair_id}_R{1,2}.fastq.gz` only with one library) |
-| `metadata_file` | "test/fixtures/samples.tsv" | path; **declared in BOTH `[workflow]` and `[config]`** — required for every run, including `multi_antibody=false`: `[workflow]` drives the engine's `{meta.antibody}` binding and `[config]` is passed to IGV shell rules; keep values identical (checked by `scripts/check_metadata_sync.py`; do not override only via `--arg`). The table (TSV/CSV with first-column sample ids + `antibody` column, or JSON list of objects with `sample`/`antibody` keys; empty lines and lines starting with `#` are ignored, extension dispatch is case-sensitive) must cover each `[[pairs]]` entry (its `pair_id` row, or its experiment + control rows when `pair_id` is absent) with no ids outside the `pair_id`/`experiment`/`control` domain. The engine warns META-009/META-011 on missing/extra rows (missing rows can drop samples from multi-antibody grouping) and fails planning on a missing/empty table or missing antibody/sample keys; `scripts/check_metadata_sync.py` fails closed on coverage |
+| `metadata_file` | "test/fixtures/samples.tsv" | path; **declared in BOTH `[workflow]` and `[config]`** — required for every run, including `multi_antibody=false`: `[workflow]` drives the engine's `{meta.antibody}` binding and `[config]` is passed to IGV shell rules; keep values identical (checked by `scripts/check_metadata_sync.py`; do not override only via `--arg`). The table (TSV/CSV with first-column sample ids + `antibody` column, or JSON list of objects with `sample`/`antibody` keys; extension dispatch is case-sensitive, and TSV/CSV ignore empty lines and lines starting with `#`) must cover each `[[pairs]]` entry (its `pair_id` row, or its experiment + control rows when `pair_id` is absent) with no ids outside the `pair_id`/`experiment`/`control` domain. The engine warns META-009/META-011 on missing/extra rows (missing rows can drop samples from multi-antibody grouping) and fails planning on a missing/empty table or missing antibody/sample keys; `scripts/check_metadata_sync.py` fails closed on coverage |
 | `bowtie2_index` | (empty) | directory; Bowtie2 index (required for `aligner="bowtie2"`) |
 | `chromap_index` | (empty) | path; Chromap index file (required for `aligner="chromap"`, upstream default `genome.index`) |
 | `star_index` | (empty) | directory; STAR index (or `make_star_index=true` + `star_index="results/star/index"`) |
@@ -660,8 +660,9 @@ column. The port replicates that with the engine's metadata binding:
   `test/fixtures/samples.tsv` carries two antibody replicate sets
   (S1* = H3K4me3, S2* = H3K27ac) with their controls (C1*/C2*). TSV is used
   by the fixtures and recommended; the engine binding and helpers also accept
-  CSV and JSON metadata files (extension dispatch is case-sensitive; empty
-  lines and `#` comments are ignored). The engine fails planning on a
+  CSV and JSON metadata files (extension dispatch is case-sensitive; TSV/CSV
+  ignore empty lines and lines starting with `#`; JSON is a list of objects
+  with `sample`/`antibody` keys). The engine fails planning on a
   missing/empty table or missing `antibody` column/key or JSON `sample` key,
   but **missing/extra sample rows only warn** (META-009/META-011) and the
   engine may silently drop a missing replicate from multi-antibody grouping.

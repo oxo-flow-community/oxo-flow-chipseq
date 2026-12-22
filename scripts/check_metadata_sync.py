@@ -26,7 +26,7 @@ is resolved against the current working directory. `metadata_file` values are
 resolved relative to the workflow file's directory. Table parsing mirrors the
 engine: extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
 tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), and
-empty lines plus lines starting with `#` are ignored. Exit code 0 means the
+tabular parsing ignores empty lines plus lines starting with `#`. Exit code 0 means the
 paths match, the table is readable and exposes antibody, pair coverage and
 extra-row checks pass, and `multi_antibody = true` has at least one non-empty
 antibody value; non-zero prints an actionable error.

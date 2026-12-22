@@ -10,8 +10,9 @@ directories. This helper mirrors the engine's metadata loader:
   - CSV (`.csv`): comma-delimited, same header rule;
   - JSON (`.json`): list of objects, each with non-empty `sample` and an
     `antibody` key;
-  - empty lines and lines starting exactly with `#` are ignored; other
-    extensions are unsupported (case-sensitive);
+  - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
+    comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
+    empty lines and lines starting exactly with `#`;
   - every data row must carry a non-empty sample id; duplicate sample ids
     and inconsistent field counts fail closed.
 Rows with an empty antibody value (controls/inputs) are skipped. The output
