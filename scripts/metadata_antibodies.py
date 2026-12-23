@@ -34,11 +34,14 @@ conservative fail-closed validation:
     could accept such a label); renaming the antibody to `[A-Za-z0-9._/-]`
     characters always satisfies both. Loader asymmetry: on the JSON path the
     engine binds the exact string this helper sees (both reject unsafe
-    values); the engine's TSV loader trims trailing whitespace of quoted
-    cells (LF/CR/CRLF/tabs/spaces) while preserving internal newlines, so on
-    the TSV path this helper is strictly more conservative on
-    trailing-whitespace values (an engine TSV run could plan a trimmed label
-    where this helper fails closed);
+    values); the engine's TSV/CSV loader trims trailing whitespace of cells
+    (spaces, tabs, CR/LF/CRLF, `\\x0b`/`\\x0c`/`\\x85`/U+2028/U+2029) while
+    preserving internal newlines and rejecting `\\x1c`-`\\x1f`/NUL anywhere
+    (probed on 0.38.0). This helper reads cells verbatim (LF-only row split,
+    no trim), so on the TSV/CSV path it is strictly more conservative on
+    trailing-whitespace values (an engine run could plan a trimmed label
+    where this helper fails closed) and equal on unsafe interior bytes: no
+    helper-accept/engine-reject direction remains on that path;
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
     empty lines and lines starting exactly with `#`;
@@ -134,7 +137,15 @@ def read_tsv_or_csv(path, kind):
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         fail(f"cannot read metadata_file {path}: {exc}")
-    lines = [ln for ln in text.splitlines() if ln != "" and not ln.startswith("#")]
+    # Match the engine's line model: only CR, LF and CRLF terminate rows
+    # (probed on 0.38.0: bare-CR and CRLF tables parse; \x1c/\x1d/\x1e/\x0b/
+    # \x0c/\x85/U+2028/U+2029 inside a cell do NOT split rows). read_text()
+    # already translated CRLF/CR to LF (universal newlines), so split on LF
+    # only. Never use str.splitlines(): it also splits on \x1c-\x1e, \x0b,
+    # \x0c, \x85 and U+2028/U+2029, which silently dropped a trailing \x1c
+    # (etc.) from an antibody cell before the charset guard ran while the
+    # engine rejected that value.
+    lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
     if not lines:
         fail(f"{path} is empty (expected a header row with an 'antibody' column)")
     delimiter = "," if kind == "csv" else "\t"

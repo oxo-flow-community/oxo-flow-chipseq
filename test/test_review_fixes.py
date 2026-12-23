@@ -3033,8 +3033,10 @@ print("fallback tomllib parity OK")
 def metadata_antibody_charset_engine_parity():
     """Antibody values outside the engine's multi-antibody wildcard safe
     default character set (engine 0.38.0 planning error text:
-    ^[A-Za-z0-9._/-]+$) must be rejected by both helpers fail-closed
-    (no rc-0-then-engine-fail) and accepted when inside the set."""
+    ^[A-Za-z0-9._/-]+$) must be rejected by both helpers fail-closed, and
+    accepted when inside the set. Parity holds in the dangerous direction
+    (no helper-accept/engine-reject; on TSV/CSV trailing Unicode-whitespace
+    values the helpers are strictly stricter than the engine's trim)."""
     import shutil
 
     with tempfile.TemporaryDirectory(prefix="chip-charset-") as tmp:
@@ -3182,6 +3184,108 @@ def metadata_antibody_charset_engine_parity():
                 ), (value, engine.returncode, engine.stderr[-800:])
         (ws / "main.oxoflow").write_text(tsv_text, encoding="utf-8")
 
+        # F2: TSV/CSV rows are split on CR/LF only, matching the engine's row
+        # model. Python's str.splitlines() also splits on \x1c-\x1e, \x0b,
+        # \x0c, \x85 and U+2028/U+2029, which used to truncate a trailing
+        # \x1c (etc.) off an antibody cell before the charset guard ran
+        # (helpers OK while the engine rejected the value). Engine facts
+        # probed on 0.38.0:
+        #   - \x1c-\x1f and NUL anywhere in a cell: engine rejects;
+        #   - trailing Unicode whitespace (space/tab/LF/CR/CRLF/\x0b/\x0c/
+        #     \x85/U+2028/U+2029): engine trims and accepts; the verbatim
+        #     helpers reject (stricter = safe direction only);
+        #   - \x0b/\x0c/\x85/U+2028/U+2029 mid-cell: engine rejects;
+        #   - bare-CR and CRLF row terminators: engineered and helpers accept.
+        def set_metadata_file(name):
+            text = (ws / "main.oxoflow").read_text(encoding="utf-8")
+            text = re.sub(
+                r'(?m)^metadata_file = "samples\.(json|tsv|csv|txt)"$',
+                'metadata_file = "%s"' % name, text)
+            (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        def table_delim(name):
+            return "," if name.endswith(".csv") else "\t"
+
+        def write_table(name, value):
+            with open(ws / name, "w", encoding="utf-8", newline="") as fh:
+                writer = _csv.writer(fh, delimiter=table_delim(name))
+                writer.writerow(["sample", "antibody"])
+                for i, s in enumerate(samples):
+                    writer.writerow([s, value if i < 2 else ""])
+
+        def engine_msg(proc):
+            return (proc.stderr or "")[-800:]
+
+        for name in ("samples.tsv", "samples.csv"):
+            set_metadata_file(name)
+            table = ws / name
+            # Unsafe separator/NUL bytes in cells: helpers AND engine reject.
+            for value in ("H3K4me3\x1c", "H3K4me3\x1d", "H3K4me3\x1e",
+                          "H3K4\x1cme3", "H3K4me3\x1f", "H3K4me3\x00"):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and (
+                    "safe default character set" in ab.stderr
+                    or "NUL" in ab.stderr), (
+                    name, value, ab.stdout, ab.stderr)
+                assert "Traceback" not in ab.stderr, (name, value, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode != 0 and (
+                    "safe default character set" in sync.stderr
+                    or "NUL" in sync.stderr), (
+                    name, value, sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode != 0 and (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (name, value, engine.returncode, engine_msg(engine))
+            # Trailing Unicode whitespace: engine trims and accepts; the
+            # verbatim-reading helpers reject (strictly stricter, safe side).
+            for value in ("H3K4me3\x0b", "H3K4me3\x0c", "H3K4me3\x85",
+                          "H3K4me3\u2028", "H3K4me3\u2029",
+                          "H3K4me3\n", "H3K4me3\r\n", "H3K4me3 "):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                    name, value, ab.stdout, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                    name, value, sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode == 0 and not (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (name, value, engine.returncode, engine_msg(engine))
+            # Mid-cell Unicode whitespace and \x1f: helpers and engine reject.
+            for value in ("H3K4\x0bme3", "H3K4\x0cme3", "H3K4\x85me3",
+                          "H3K4\u2028me3", "H3K4\u2029me3", "H3K4\x1fme3"):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                    name, value, ab.stdout, ab.stderr)
+                engine = run_engine()
+                assert engine.returncode != 0, (
+                    name, value, engine.returncode, engine_msg(engine))
+            # Row terminators: bare CR and CRLF accepted by both sides.
+            for eol in ("\r", "\r\n"):
+                delim = table_delim(name)
+                raw = eol.join(
+                    ["sample" + delim + "antibody"]
+                    + ["%s%s%s" % (s, delim, "H3K4me3" if i < 2 else "")
+                       for i, s in enumerate(samples)]) + eol
+                with open(table, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(raw)
+                ab = run_ab(table)
+                assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (
+                    name, repr(eol), ab.stdout, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                    name, repr(eol), sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode == 0, (
+                    name, repr(eol), engine.returncode, engine_msg(engine))
+        set_metadata_file("samples.json")
+
         # Values inside the engine's safe set pass helpers and engine alike.
         for value in ("H3K4me3", "a/b", "a.b", "a_b", "a-b", ".", "-", "_",
                       "NFkB_p65-1.0/rep2"):
@@ -3245,6 +3349,35 @@ def metadata_antibody_charset_engine_parity():
         )
         assert ms.returncode == 0 and "OK:" in ms.stdout, (
             ms.stdout, ms.stderr)
+
+        # F2 mutation: restoring str.splitlines() in helper copies flips
+        # them back to accepting a trailing \x1c cell — the separator is
+        # treated as a line break, truncating the cell to "H3K4me3" before
+        # the charset guard runs (the exact helper-OK/engine-fail bypass).
+        f2 = ws / "mutated_ab_splitlines.py"
+        f2_src = src.replace('text.split("\\n")', "text.splitlines()")
+        assert f2_src != src, "F2 split anchor missing in metadata_antibodies"
+        f2.write_text(f2_src, encoding="utf-8")
+        write_table("samples.tsv", "H3K4me3\x1c")
+        m2 = run_ab(tsv_path, script=f2)
+        assert m2.returncode == 0 and m2.stdout == "H3K4me3\n", (
+            m2.stdout, m2.stderr)
+        set_metadata_file("samples.tsv")
+        write_table("samples.tsv", "H3K4me3\x1c")
+        sync_src = sync_script.read_text(encoding="utf-8")
+        assert 'text.split("\\n")' in sync_src, "F2 split anchor missing in sync"
+        f2_sync = ws / "mutated_sync_splitlines.py"
+        f2_sync.write_text(
+            sync_src.replace('text.split("\\n")', "text.splitlines()"),
+            encoding="utf-8")
+        ms2 = subprocess.run(
+            [sys.executable, str(f2_sync), "main.oxoflow",
+             "--profile", "multi_antibody"],
+            cwd=str(ws), capture_output=True, text=True, timeout=60,
+        )
+        assert ms2.returncode == 0 and "OK:" in ms2.stdout, (
+            ms2.stdout, ms2.stderr)
+        set_metadata_file("samples.json")
 
 
 def main():

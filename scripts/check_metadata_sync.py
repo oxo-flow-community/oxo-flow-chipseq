@@ -47,7 +47,11 @@ falling back to the workflow value when the profile omits the key). Without
 `--profile`, only the workflow file is read and profile overrides are not
 applied. Extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
 tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), tabular
-parsing ignores empty lines plus lines starting with `#`, and JSON is strict
+parsing ignores empty lines plus lines starting with `#`; tabular rows are
+split on LF only (CRLF/CR are normalized to LF by universal-newline reading,
+matching the engine's CR/LF-only row model — Python `splitlines()`'s extra
+separators `\\x1c`–`\\x1e`, `\\x0b`, `\\x0c`, `\\x85`, U+2028/U+2029 are ordinary
+cell characters, not row breaks), and JSON is strict
 UTF-8 without BOM. JSON parsing rejects null values, duplicate keys,
 non-standard constants, lone UTF-16 surrogates, non-finite numbers, integers
 outside signed 64-bit range, and nesting deeper than 64 levels (catching
@@ -95,12 +99,16 @@ from pathlib import Path
 # can no longer be silently stripped into a different (engine-accepted)
 # value. Empty values stay allowed (rows without an antibody are skipped).
 # Loader asymmetry: on the JSON path the engine binds the exact string this
-# helper sees (both reject unsafe values). The engine's TSV loader instead
-# trims trailing whitespace of quoted cells (LF/CR/CRLF/tabs/spaces) while
-# preserving internal newlines, so on the TSV path this helper is strictly
-# more conservative on trailing-whitespace values (an engine TSV run could
-# plan a trimmed label where this helper fails closed; no rc-0-then-engine-
-# fail direction exists on that path — the engine either trims or rejects).
+# helper sees (both reject unsafe values). The engine's TSV/CSV loader trims
+# trailing whitespace of cells (spaces, tabs, CR/LF/CRLF, \x0b \x0c \x85
+# U+2028 U+2029 — Unicode whitespace) while preserving internal newlines and
+# rejecting \x1c-\x1f/NUL anywhere (probed on 0.38.0). This helper's cells
+# are read verbatim (LF-only row split, no trim), so on the TSV/CSV path it is
+# strictly more conservative on trailing-whitespace values (an engine run
+# could plan a trimmed label where this helper fails closed) and equal on
+# unsafe interior bytes: there is no helper-accept/engine-reject direction
+# left on that path (a helper-accepted value is already in the safe set,
+# which contains no whitespace, so trimming cannot change it).
 # Like the float-antibody rejection, this is unconditional and conservative;
 # the helper is documented as a conservative fail-closed subset.
 ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")
@@ -686,7 +694,15 @@ def parse_tabular_metadata(resolved, kind):
         raise SystemExit(
             "ERROR: cannot read metadata_file %s: %s" % (resolved, exc)
         )
-    lines = [ln for ln in text.splitlines() if ln != "" and not ln.startswith("#")]
+    # Match the engine's line model: only CR, LF and CRLF terminate rows
+    # (probed on 0.38.0: bare-CR and CRLF tables parse; \x1c/\x1d/\x1e/\x0b/
+    # \x0c/\x85/U+2028/U+2029 inside a cell do NOT split rows). read_text()
+    # already translated CRLF/CR to LF (universal newlines), so split on LF
+    # only. Never use str.splitlines(): it also splits on \x1c-\x1e, \x0b,
+    # \x0c, \x85 and U+2028/U+2029, which silently dropped a trailing \x1c
+    # (etc.) from an antibody cell before the charset guard ran while the
+    # engine rejected that value.
+    lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
     if not lines:
         raise SystemExit(
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
