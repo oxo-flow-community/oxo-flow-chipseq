@@ -34,17 +34,25 @@ conservative fail-closed validation:
     could accept such a label); renaming the antibody to `[A-Za-z0-9._/-]`
     characters always satisfies both. Loader asymmetry: on the JSON path the
     engine binds the exact string this helper sees (both reject unsafe
-    values); the engine's TSV/CSV loader trims trailing whitespace of cells
-    (spaces, tabs, CR/LF/CRLF, `\\x0b`/`\\x0c`/`\\x85`/U+2028/U+2029) while
-    preserving internal newlines and rejecting `\\x1c`-`\\x1f`/NUL anywhere
-    (probed on 0.38.0). This helper reads cells verbatim (LF-only row split,
-    no trim), so on the TSV/CSV path it is strictly more conservative on
-    trailing-whitespace values (an engine run could plan a trimmed label
-    where this helper fails closed) and equal on unsafe interior bytes: no
-    helper-accept/engine-reject direction remains on that path;
+    values); the engine's TSV/CSV loader trims leading AND trailing Unicode
+    whitespace of cells (spaces, tabs, CR/LF, `\\x0b`/`\\x0c`/`\\x85`/NBSP/
+    U+2028/U+2029, etc.) while keeping interior characters and rejecting
+    `\\x1c`-`\\x1f`/NUL anywhere (probed on 0.38.0). This helper reads cell
+    values verbatim (no trim): for cell values it rejects strictly a superset
+    of what the engine's safe set rejects, so every cell value it accepts is
+    also safe for the engine. It additionally refuses, conservatively,
+    duplicate `antibody` headers (the engine binds the last column), single-
+    antibody unusual labels and bare-CR + `#` comment tables. This is a
+    conservative fail-closed preflight subset, not a complete parity proof
+    for every table layout (the engine remains canonical);
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
-    empty lines and lines starting exactly with `#`;
+    empty lines and lines starting exactly with `#` (LF/CRLF-terminated
+    comments only — bare-CR row endings combined with `#` comments fail
+    closed because the engine's comments end only at LF); tabular rows split
+    on CR/LF only (never on `\\x1c`-`\\x1e`/`\\x0b`/U+2028 etc.); header names
+    are trimmed with Rust White_Space (excludes `\\x1c`-`\\x1f`) and must
+    contain exactly one `antibody` column;
   - every data row must carry a non-empty sample id; duplicate sample ids
     and inconsistent field counts fail closed.
 Rows with an empty antibody value (controls/inputs) are skipped. The output
@@ -102,6 +110,24 @@ def check_antibody_charset(value, where):
         )
 
 
+# Rust `str::trim()` (engine csv Trim::All on headers) trims Unicode
+# White_Space, which is Python str.isspace() MINUS U+001C-U+001F: Python's
+# str.strip() would also strip \x1c-\x1f from a header, so a header like
+# "antibody\x1c" would look like `antibody` here while the engine keeps
+# `antibody\x1c` and fails multi-antibody planning (no `antibody` column).
+RUST_WHITESPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0"
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f"
+    "\u3000"
+)
+
+
+def trim_header_name(text):
+    """Trim header whitespace using Rust White_Space semantics (no \\x1c-\\x1f)."""
+    return text.strip(RUST_WHITESPACE)
+
+
 def fail(msg):
     print(f"[chipseq] metadata_antibodies: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -134,17 +160,27 @@ def check_duplicates(path, sample_ids):
 
 def read_tsv_or_csv(path, kind):
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        # Decode bytes directly so CR characters are still distinguishable
+        # (CRLF, bare CR and LF are normalized below explicitly).
+        text = path.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as exc:
         fail(f"cannot read metadata_file {path}: {exc}")
-    # Match the engine's line model: only CR, LF and CRLF terminate rows
-    # (probed on 0.38.0: bare-CR and CRLF tables parse; \x1c/\x1d/\x1e/\x0b/
-    # \x0c/\x85/U+2028/U+2029 inside a cell do NOT split rows). read_text()
-    # already translated CRLF/CR to LF (universal newlines), so split on LF
-    # only. Never use str.splitlines(): it also splits on \x1c-\x1e, \x0b,
-    # \x0c, \x85 and U+2028/U+2029, which silently dropped a trailing \x1c
-    # (etc.) from an antibody cell before the charset guard ran while the
-    # engine rejected that value.
+    # F5: the engine's CSV `InComment` state ends ONLY at '\n'. On a table with
+    # bare-CR row endings, a '#' comment line swallows all following rows until
+    # a '\n' (or EOF) — or breaks record field counts — so the engine fails
+    # planning where a CR-normalizing reader would report OK. Fail closed on
+    # bare-CR line endings combined with '#' comment lines.
+    if re.search(r"\r(?!\n)", text) and any(
+            ln.startswith("#") for ln in re.split(r"\r\n|\r|\n", text)):
+        fail(
+            f"{path} has '#' comment lines on a table with bare-CR line "
+            "endings; the engine ends comments only at LF, which can swallow "
+            "rows — use LF or CRLF line endings (or remove the comments)"
+        )
+    # LF-only row model (CRLF/CR normalized to LF explicitly above). Never use
+    # str.splitlines(): it also splits on \x1c-\x1e, \x0b, \x0c, \x85 and
+    # U+2028/U+2029, which would silently drop a trailing \x1c from a cell.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
     if not lines:
         fail(f"{path} is empty (expected a header row with an 'antibody' column)")
@@ -157,9 +193,18 @@ def read_tsv_or_csv(path, kind):
         fail(f"cannot parse metadata_file {path}: {exc}")
     if not rows:
         fail(f"{path} is empty (expected a header row with an 'antibody' column)")
-    header = [h.strip() for h in rows[0]]
+    header = [trim_header_name(h) for h in rows[0]]
     if "antibody" not in header:
         fail(f"{path} has no 'antibody' header column (headers: {header})")
+    # F3: the engine inserts every column into its row map keyed by the
+    # trimmed header name, so the LAST 'antibody' column wins; header.index()
+    # would validate only the first. Fail closed on duplicate headers.
+    if header.count("antibody") > 1:
+        fail(
+            f"{path} has duplicate 'antibody' header columns (after trimming "
+            "header whitespace); the engine binds only the last one — remove "
+            "the duplicate column"
+        )
     col = header.index("antibody")
     expected_fields = len(header)
     sample_ids = []

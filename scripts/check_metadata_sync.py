@@ -47,11 +47,16 @@ falling back to the workflow value when the profile omits the key). Without
 `--profile`, only the workflow file is read and profile overrides are not
 applied. Extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
 tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), tabular
-parsing ignores empty lines plus lines starting with `#`; tabular rows are
-split on LF only (CRLF/CR are normalized to LF by universal-newline reading,
-matching the engine's CR/LF-only row model — Python `splitlines()`'s extra
-separators `\\x1c`–`\\x1e`, `\\x0b`, `\\x0c`, `\\x85`, U+2028/U+2029 are ordinary
-cell characters, not row breaks), and JSON is strict
+parsing ignores empty lines plus lines starting with `#` (LF/CRLF-terminated
+comments only: a table combining bare-CR line endings with `#` comments is
+rejected because the engine's CSV comments end only at LF and would otherwise
+swallow rows); tabular rows are split on CR/LF (`\\r` and `\\r\\n` normalized
+to `\\n`, the engine's CSV record terminators) — Python `splitlines()`'s extra
+separators (`\\x1c`–`\\x1e`, `\\x0b`, `\\x0c`, `\\x85`, U+2028/U+2029) are ordinary
+cell characters, never row breaks — and header names are trimmed with Rust
+`White_Space` (like the engine's `Trim::All`, which excludes `\\x1c`–`\\x1f`)
+and must contain exactly one `antibody` column (duplicates are rejected
+because the engine binds the last column). JSON is strict
 UTF-8 without BOM. JSON parsing rejects null values, duplicate keys,
 non-standard constants, lone UTF-16 surrogates, non-finite numbers, integers
 outside signed 64-bit range, and nesting deeper than 64 levels (catching
@@ -98,20 +103,39 @@ from pathlib import Path
 # rejects. Because no whitespace is in the set, leading/trailing whitespace
 # can no longer be silently stripped into a different (engine-accepted)
 # value. Empty values stay allowed (rows without an antibody are skipped).
-# Loader asymmetry: on the JSON path the engine binds the exact string this
-# helper sees (both reject unsafe values). The engine's TSV/CSV loader trims
-# trailing whitespace of cells (spaces, tabs, CR/LF/CRLF, \x0b \x0c \x85
-# U+2028 U+2029 — Unicode whitespace) while preserving internal newlines and
-# rejecting \x1c-\x1f/NUL anywhere (probed on 0.38.0). This helper's cells
-# are read verbatim (LF-only row split, no trim), so on the TSV/CSV path it is
-# strictly more conservative on trailing-whitespace values (an engine run
-# could plan a trimmed label where this helper fails closed) and equal on
-# unsafe interior bytes: there is no helper-accept/engine-reject direction
-# left on that path (a helper-accepted value is already in the safe set,
-# which contains no whitespace, so trimming cannot change it).
-# Like the float-antibody rejection, this is unconditional and conservative;
-# the helper is documented as a conservative fail-closed subset.
+# Loader asymmetry (probed on 0.38.0, cross-checked with csv `Trim::All`):
+# on the JSON path the engine binds the exact string this helper sees. On the
+# TSV/CSV path the engine trims leading AND trailing Unicode whitespace from
+# cells (spaces, tabs, CR/LF, \x0b \x0c \x85 U+00A0 U+2028 U+2029, NBSP etc.)
+# while keeping interior characters and rejecting \x1c-\x1f/NUL anywhere.
+# This helper reads cell values verbatim (no trim) and never rewrites them:
+# for cell values it rejects strictly a superset of what the engine's safe
+# set rejects (every value the helper accepts is already `[A-Za-z0-9._/-]`,
+# which has no leading/trailing whitespace for trimming to alter). Additional
+# conservative refusals beyond the safe set: duplicate `antibody` headers
+# (engine: last column wins), bare-CR + `#` comment tables, and single-
+# antibody runs with unusual labels. Like the float-antibody rejection, this
+# is unconditional and conservative; this helper is a conservative fail-
+# closed preflight, not a complete proof of parity with the engine's loader
+# for every table layout (the engine remains canonical).
 ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+# Rust str::trim() White_Space (engine csv Trim::All on headers): Python
+# str.isspace() MINUS U+001C-U+001F. str.strip() would also strip \x1c-\x1f
+# from a header so 'antibody\x1c' would look like `antibody` here while
+# the engine keeps it and fails multi-antibody planning.
+RUST_WHITESPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0"
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f"
+    "\u3000"
+)
+
+
+def trim_header_name(text):
+    """Trim header whitespace with Rust White_Space semantics (not \x1c-\x1f)."""
+    return text.strip(RUST_WHITESPACE)
 
 
 def check_antibody_charset(value, where):
@@ -689,19 +713,30 @@ def parse_json_metadata(resolved):
 
 def parse_tabular_metadata(resolved, kind):
     try:
-        text = resolved.read_text(encoding="utf-8-sig")
+        # Decode bytes directly so CR characters are still distinguishable
+        # (CRLF, bare CR and LF are normalized below explicitly).
+        text = resolved.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise SystemExit(
             "ERROR: cannot read metadata_file %s: %s" % (resolved, exc)
         )
-    # Match the engine's line model: only CR, LF and CRLF terminate rows
-    # (probed on 0.38.0: bare-CR and CRLF tables parse; \x1c/\x1d/\x1e/\x0b/
-    # \x0c/\x85/U+2028/U+2029 inside a cell do NOT split rows). read_text()
-    # already translated CRLF/CR to LF (universal newlines), so split on LF
-    # only. Never use str.splitlines(): it also splits on \x1c-\x1e, \x0b,
-    # \x0c, \x85 and U+2028/U+2029, which silently dropped a trailing \x1c
-    # (etc.) from an antibody cell before the charset guard ran while the
-    # engine rejected that value.
+    # F5: the engine's CSV `InComment` state ends ONLY at '\n'. On a table with
+    # bare-CR row endings, a '#' comment line swallows all following rows until
+    # a '\n' (or EOF) — or breaks record field counts — so the engine fails
+    # planning where a CR-normalizing reader would report OK. Fail closed on
+    # bare-CR line endings combined with '#' comment lines.
+    if re.search(r"\r(?!\n)", text) and any(
+            ln.startswith("#") for ln in re.split(r"\r\n|\r|\n", text)):
+        raise SystemExit(
+            "ERROR: metadata_file %s has '#' comment lines on a table with "
+            "bare-CR line endings; the engine ends comments only at LF, which "
+            "can swallow rows — use LF or CRLF line endings (or remove the "
+            "comments)" % resolved
+        )
+    # LF-only row model (CRLF/CR normalized to LF explicitly above). Never use
+    # str.splitlines(): it also splits on \x1c-\x1e, \x0b, \x0c, \x85 and
+    # U+2028/U+2029, which would silently drop a trailing \x1c from a cell.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
     if not lines:
         raise SystemExit(
@@ -722,11 +757,20 @@ def parse_tabular_metadata(resolved, kind):
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
             % resolved
         )
-    header = [h.strip() for h in rows[0]]
+    header = [trim_header_name(h) for h in rows[0]]
     if "antibody" not in header:
         raise SystemExit(
             "ERROR: metadata_file %s has no `antibody` column/key (headers: %s)"
             % (resolved, header)
+        )
+    # F3: the engine inserts every column into its row map keyed by the
+    # trimmed header name, so the LAST 'antibody' column wins; header.index()
+    # would validate only the first. Fail closed on duplicate headers.
+    if header.count("antibody") > 1:
+        raise SystemExit(
+            "ERROR: metadata_file %s has duplicate `antibody` header columns "
+            "(after trimming header whitespace); the engine binds only the "
+            "last one — remove the duplicate column" % resolved
         )
     antibody_col = header.index("antibody")
     expected_fields = len(header)
