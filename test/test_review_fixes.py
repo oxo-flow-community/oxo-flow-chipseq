@@ -3096,8 +3096,13 @@ def metadata_antibody_charset_engine_parity():
 
         # Values the engine's wildcard planner rejects (empirically probed
         # against engine 0.38.0; it prints the safe set in the error).
+        # Trailing LF/CR/CRLF/NUL are included: a `$`-anchored regex match
+        # admits one trailing newline, which the engine still rejects, so
+        # the guard must use a fullmatch/\Z anchor.
         bad_values = ("a b", "H3K4:me3", " x", "x ", "a+b", "a,b", "a;b",
-                      "a'b", 'a"b', "a|b", "a$b", "h\xe9llo", "a\x00b")
+                      "a'b", 'a"b', "a|b", "a$b", "h\xe9llo", "a\x00b",
+                      "H3K4me3\n", "a\n", "H3K4me3\r", "H3K4me3\r\n",
+                      "H3K4me3\x00")
         for value in bad_values:
             write_json(value)
             ab = run_ab()
@@ -3127,6 +3132,56 @@ def metadata_antibody_charset_engine_parity():
             assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
                 value, sync.stdout, sync.stderr)
 
+        # Quoted-TSV cells reach the guard verbatim (csv.reader reassembles
+        # quoted fields), so both helpers fail closed on them. Engine probe
+        # (F1 verification, pinned 0.38.0): the engine's TSV loader TRIMS
+        # trailing whitespace of quoted cells (LF/CR/CRLF/multiple LF/tab/
+        # space all plan clean, rc=0, zero safe-default hits) but PRESERVES
+        # internal newlines (a\nb -> rc!=0). So on the TSV path the helpers
+        # are strictly more conservative on trailing-whitespace values and
+        # equal on internal-newline values; the engine binds the exact
+        # string only on the JSON path, where parity is asserted above.
+        tsv_text = (ws / "main.oxoflow").read_text(encoding="utf-8")
+        tsv_main = re.sub(
+            r'(?m)^metadata_file = "samples\.json"$',
+            'metadata_file = "samples.tsv"', tsv_text)
+        (ws / "main.oxoflow").write_text(tsv_main, encoding="utf-8")
+        import csv as _csv
+
+        def write_quoted_tsv(value):
+            with open(tsv_path, "w", encoding="utf-8", newline="") as fh:
+                writer = _csv.writer(fh, delimiter="\t")
+                writer.writerow(["sample", "antibody"])
+                for i, s in enumerate(samples):
+                    writer.writerow([s, value if i < 2 else ""])
+
+        # Helpers reject every quoted-TSV newline form.
+        for value in ("H3K4me3\n", "a\nb", "H3K4me3\r", "H3K4me3\r\n"):
+            write_quoted_tsv(value)
+            ab = run_ab(tsv_path)
+            assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                value, sync.stdout, sync.stderr)
+        # Engine direction: internal newline rejected; trailing whitespace
+        # trimmed to a clean label (helper is stricter — no unsafe run).
+        for value, engine_rejects in (("a\nb", True), ("H3K4me3\n", False),
+                                      ("H3K4me3\r\n", False)):
+            write_quoted_tsv(value)
+            engine = run_engine()
+            if engine_rejects:
+                assert engine.returncode != 0 and (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (value, engine.returncode, engine.stderr[-800:])
+            else:
+                assert engine.returncode == 0 and not (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (value, engine.returncode, engine.stderr[-800:])
+        (ws / "main.oxoflow").write_text(tsv_text, encoding="utf-8")
+
         # Values inside the engine's safe set pass helpers and engine alike.
         for value in ("H3K4me3", "a/b", "a.b", "a_b", "a-b", ".", "-", "_",
                       "NFkB_p65-1.0/rep2"):
@@ -3145,13 +3200,32 @@ def metadata_antibody_charset_engine_parity():
         # the rejection tests above exercise.
         mutated = ws / "mutated_ab.py"
         src = ab_script.read_text(encoding="utf-8")
-        needle = "if value and not ANTIBODY_SAFE_RE.match(value):"
+        needle = "if value and not ANTIBODY_SAFE_RE.fullmatch(value):"
         assert needle in src, src[:2000]
         mutated.write_text(src.replace(needle, "if False:"), encoding="utf-8")
         write_json("a b")
         m = run_ab(script=mutated)
         assert m.returncode == 0 and m.stdout.splitlines() == ["a b"], (
             m.stdout, m.stderr)
+
+        # F1 mutation: restoring the old `$` anchor + .match (which admits
+        # one trailing newline) must flip the helper back to accepting
+        # "H3K4me3\n" — proving the fullmatch anchor is load-bearing.
+        f1 = ws / "mutated_ab_dollar.py"
+        f1_src = src.replace(
+            'ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")',
+            'ANTIBODY_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")').replace(
+            "ANTIBODY_SAFE_RE.fullmatch(value)",
+            "ANTIBODY_SAFE_RE.match(value)")
+        assert f1_src != src
+        f1.write_text(f1_src, encoding="utf-8")
+        write_json("H3K4me3\n")
+        mf = run_ab(script=f1)
+        # The $-anchor mutant accepts the newline-bearing value and passes
+        # the RAW string through (value + print newline), demonstrating the
+        # exact bypass the fullmatch anchor closes.
+        assert mf.returncode == 0 and mf.stdout == "H3K4me3\n\n", (
+            mf.stdout, mf.stderr)
 
         # Same mutation applied to a copy of check_metadata_sync.py: the
         # helper must then accept what the real helper rejects. The copy

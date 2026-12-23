@@ -98,10 +98,11 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   is canonical for float antibodies; TSV BOM is accepted; antibody string
   values must also match the engine's multi-antibody wildcard-planning safe
   default character set `^[A-Za-z0-9._/-]+$` (values with spaces, colons,
-  quotes, non-ASCII letters, etc. pass metadata loading but fail multi-antibody
-  planning, so both helpers reject them instead of reporting OK; the engine
-  only enforces the set during multi-antibody planning, so this check is
-  conservative). Rows are
+  quotes, trailing newlines, non-ASCII letters, etc. pass metadata loading but
+  fail multi-antibody planning, so both helpers reject them instead of
+  reporting OK; the engine enforces the set only when it binds metadata
+  antibody values to the `antibody` wildcard while planning the
+  multi-antibody fan-out, so this check is conservative). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
   or by rows for its experiment and control samples when the `pair_id` row
   is absent (a pair without a control needs its experiment row); rows outside

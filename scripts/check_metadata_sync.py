@@ -84,19 +84,31 @@ from pathlib import Path
 # ("Wildcard 'antibody' has value ... outside the safe default character set
 # (^[A-Za-z0-9._/-]+$)"). Values outside it pass metadata loading but fail
 # planning with rc!=0, so this helper rejects them up front instead of
-# reporting a sync-OK run that the engine would refuse. Because no whitespace
-# is in the set, leading/trailing whitespace can no longer be silently
-# stripped into a different (engine-accepted) value. Empty values stay
-# allowed (rows without an antibody are skipped). Like the float-antibody
-# rejection, this is unconditional and conservative: the engine only enforces
-# the set during multi-antibody planning, but the helper is documented as a
-# conservative fail-closed subset.
-ANTIBODY_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+# reporting a sync-OK run that the engine would refuse. The engine enforces
+# the set only when it binds metadata antibody values to the `antibody`
+# wildcard while planning the multi-antibody fan-out (rule-path
+# interpolation); metadata loading itself accepts any string, so a
+# single-antibody run could proceed where this helper refuses — a deliberate
+# conservative-subset trade-off. Matching uses fullmatch (a \Z anchor): a
+# `$`-anchored match would admit one trailing newline, which the engine
+# rejects. Because no whitespace is in the set, leading/trailing whitespace
+# can no longer be silently stripped into a different (engine-accepted)
+# value. Empty values stay allowed (rows without an antibody are skipped).
+# Loader asymmetry: on the JSON path the engine binds the exact string this
+# helper sees (both reject unsafe values). The engine's TSV loader instead
+# trims trailing whitespace of quoted cells (LF/CR/CRLF/tabs/spaces) while
+# preserving internal newlines, so on the TSV path this helper is strictly
+# more conservative on trailing-whitespace values (an engine TSV run could
+# plan a trimmed label where this helper fails closed; no rc-0-then-engine-
+# fail direction exists on that path — the engine either trims or rejects).
+# Like the float-antibody rejection, this is unconditional and conservative;
+# the helper is documented as a conservative fail-closed subset.
+ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def check_antibody_charset(value, where):
     """Fail closed on antibody strings the engine's wildcard planner rejects."""
-    if value and not ANTIBODY_SAFE_RE.match(value):
+    if value and not ANTIBODY_SAFE_RE.fullmatch(value):
         raise ValueError(
             "string %r is outside the engine's safe default character set "
             "^[A-Za-z0-9._/-]+$ (multi-antibody wildcard planning rejects "
