@@ -47,10 +47,13 @@ falling back to the workflow value when the profile omits the key). Without
 `--profile`, only the workflow file is read and profile overrides are not
 applied. Extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
 tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), tabular
-parsing ignores empty lines plus lines starting with `#` (LF/CRLF-terminated
-comments only: a table combining bare-CR line endings with `#` comments is
-rejected because the engine's CSV comments end only at LF and would otherwise
-swallow rows); tabular rows are split on CR/LF (`\\r` and `\\r\\n` normalized
+parsing ignores empty lines plus `#` comment lines quote-aware (a `#` line
+inside a multi-line quoted field is data, not a comment; comments must be
+LF/CRLF-terminated — a table combining bare-CR line endings with `#` comments
+is rejected because the engine's CSV comments end only at LF and would
+otherwise swallow rows, and a trailing `#` comment without a final newline is
+rejected because the engine's CSV parser treats EOF inside a comment as a
+record and fails parsing); tabular rows are split on CR/LF (`\\r` and `\\r\\n` normalized
 to `\\n`, the engine's CSV record terminators) — Python `splitlines()`'s extra
 separators (`\\x1c`–`\\x1e`, `\\x0b`, `\\x0c`, `\\x85`, U+2028/U+2029) are ordinary
 cell characters, never row breaks — and header names are trimmed with Rust
@@ -74,7 +77,11 @@ here instead of reporting a sync-OK run the engine would refuse;
 leading/trailing whitespace is never silently stripped into a different
 value. These
 conservative limits can reject some engine-accepted edge forms; the engine
-remains canonical. Exit code 0 means the paths match, the table is readable
+remains canonical. Known helper-looser metadata-semantics limit (out of this
+preflight's scope): a control/non-IP sample carrying a non-empty `antibody`
+label that no IP sample shares passes this helper while the engine fails
+multi-antibody planning (missing consensus input). Exit code 0 means the
+paths match, the table is readable
 and exposes antibody, pair coverage and extra-row checks pass, and the
 effective `multi_antibody = true` has at least one non-empty antibody value;
 non-zero prints an actionable error.
@@ -146,6 +153,70 @@ def check_antibody_charset(value, where):
             "^[A-Za-z0-9._/-]+$ (multi-antibody wildcard planning rejects "
             "it; use only A-Z a-z 0-9 . _ / - characters)" % (value,)
         )
+
+def _quote_state_after_line(line, delimiter, state):
+    """Advance CSV quote state across one physical line (no LF included)."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if state == "quoted":
+            if ch == '"':
+                if i + 1 < n and line[i + 1] == '"':
+                    i += 2
+                    continue
+                state = "after_quote"
+                i += 1
+                continue
+            i += 1
+            continue
+        if state == "after_quote":
+            state = "start" if ch == delimiter else "plain"
+            i += 1
+            continue
+        if state == "start":
+            if ch == '"':
+                state = "quoted"
+            elif ch != delimiter:
+                state = "plain"
+            i += 1
+            continue
+        # state == "plain"
+        if ch == delimiter:
+            state = "start"
+        i += 1
+    if state == "quoted":
+        return "quoted"
+    return "start"
+
+
+def table_lines_without_comments(text, delimiter):
+    """Filter blank lines and '#' comments quote-aware over LF-normalized text.
+
+    Returns (kept_lines, eof_comment_without_newline). Comment lines are
+    physical lines starting with '#' at a record start outside quoted fields
+    (the engine's CSV comment model; comments end at LF and bare-CR comments
+    are refused before this call). Quote state is tracked across lines so a
+    '#' line inside a multi-line quoted field is kept as data — dropping it
+    would silently change the quoted cell's value versus the engine. A
+    trailing '#' comment line with no final newline is reported because the
+    engine's CSV parser treats EOF inside a comment as a record and fails.
+    """
+    kept = []
+    state = "start"
+    unterminated_comment = False
+    chunks = text.split("\n")
+    for idx, line in enumerate(chunks):
+        if state == "start" and line.startswith("#"):
+            if idx == len(chunks) - 1:
+                unterminated_comment = True
+            continue
+        if line == "" and state != "quoted":
+            continue
+        kept.append(line)
+        state = _quote_state_after_line(line, delimiter, state)
+    return kept, unterminated_comment
+
 
 if sys.version_info >= (3, 11):
     import tomllib as _tomllib
@@ -737,13 +808,24 @@ def parse_tabular_metadata(resolved, kind):
     # str.splitlines(): it also splits on \x1c-\x1e, \x0b, \x0c, \x85 and
     # U+2028/U+2029, which would silently drop a trailing \x1c from a cell.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
+    delimiter = "," if kind == "csv" else "\t"
+    # R4-1/R4-2: strip blank lines and '#' comments quote-aware (a '#' line
+    # inside a multi-line quoted field is data, not a comment; a trailing
+    # '#' comment with no final newline is refused because the engine's CSV
+    # parser treats EOF inside a comment as a record and fails).
+    lines, unterminated_comment = table_lines_without_comments(text, delimiter)
+    if unterminated_comment:
+        raise SystemExit(
+            "ERROR: metadata_file %s ends with a '#' comment line without a "
+            "final newline; the engine's CSV parser treats EOF inside a "
+            "comment as a record — add a final newline or remove the trailing "
+            "comment" % resolved
+        )
     if not lines:
         raise SystemExit(
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
             % resolved
         )
-    delimiter = "," if kind == "csv" else "\t"
     try:
         rows = list(csv.reader(
             io.StringIO("\n".join(lines) + "\n"), delimiter=delimiter, strict=True

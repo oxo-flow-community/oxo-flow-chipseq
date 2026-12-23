@@ -20,7 +20,11 @@ conservative fail-closed validation:
     engine treats as float `-0.0`), arrays, and objects are rejected
     conservatively (the engine accepts float antibodies and is canonical for
     their formatting). This is a conservative fail-closed subset; the engine
-    is the canonical metadata validator and may accept additional edge forms;
+    is the canonical metadata validator and may accept additional edge forms.
+    Known helper-looser metadata-semantics limit (out of this helper's
+    scope): a control/non-IP sample carrying a non-empty antibody label that
+    no IP sample shares passes this helper while the engine fails
+    multi-antibody planning (missing consensus input);
   - antibody string values (TSV/CSV cells and JSON strings) must also match
     the engine's multi-antibody wildcard-planning safe default character set
     `^[A-Za-z0-9._/-]+$` (the engine states this set in its planning error).
@@ -47,10 +51,13 @@ conservative fail-closed validation:
     for every table layout (the engine remains canonical);
   - extension dispatch is case-sensitive (`.tsv`/`.txt`/none = tab, `.csv` =
     comma, `.json` = JSON; other extensions unsupported); TSV/CSV ignore
-    empty lines and lines starting exactly with `#` (LF/CRLF-terminated
-    comments only — bare-CR row endings combined with `#` comments fail
-    closed because the engine's comments end only at LF); tabular rows split
-    on CR/LF only (never on `\\x1c`-`\\x1e`/`\\x0b`/U+2028 etc.); header names
+    empty lines and `#` comment lines quote-aware (a `#` line inside a
+    multi-line quoted field is data, not a comment; comments must be
+    LF/CRLF-terminated — bare-CR row endings combined with `#` comments fail
+    closed because the engine's comments end only at LF, and a trailing `#`
+    comment without a final newline fails closed because the engine's CSV
+    parser treats EOF inside a comment as a record); tabular rows split on
+    CR/LF only (never on `\\x1c`-`\\x1e`/`\\x0b`/U+2028 etc.); header names
     are trimmed with Rust White_Space (excludes `\\x1c`-`\\x1f`) and must
     contain exactly one `antibody` column;
   - every data row must carry a non-empty sample id; duplicate sample ids
@@ -128,6 +135,70 @@ def trim_header_name(text):
     return text.strip(RUST_WHITESPACE)
 
 
+def _quote_state_after_line(line, delimiter, state):
+    """Advance CSV quote state across one physical line (no LF included)."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if state == "quoted":
+            if ch == '"':
+                if i + 1 < n and line[i + 1] == '"':
+                    i += 2
+                    continue
+                state = "after_quote"
+                i += 1
+                continue
+            i += 1
+            continue
+        if state == "after_quote":
+            state = "start" if ch == delimiter else "plain"
+            i += 1
+            continue
+        if state == "start":
+            if ch == '"':
+                state = "quoted"
+            elif ch != delimiter:
+                state = "plain"
+            i += 1
+            continue
+        # state == "plain"
+        if ch == delimiter:
+            state = "start"
+        i += 1
+    if state == "quoted":
+        return "quoted"
+    return "start"
+
+
+def table_lines_without_comments(text, delimiter):
+    """Filter blank lines and '#' comments quote-aware over LF-normalized text.
+
+    Returns (kept_lines, eof_comment_without_newline). Comment lines are
+    physical lines starting with '#' at a record start outside quoted fields
+    (the engine's CSV comment model; comments end at LF and bare-CR comments
+    are refused before this call). Quote state is tracked across lines so a
+    '#' line inside a multi-line quoted field is kept as data — dropping it
+    would silently change the quoted cell's value versus the engine. A
+    trailing '#' comment line with no final newline is reported because the
+    engine's CSV parser treats EOF inside a comment as a record and fails.
+    """
+    kept = []
+    state = "start"
+    unterminated_comment = False
+    chunks = text.split("\n")
+    for idx, line in enumerate(chunks):
+        if state == "start" and line.startswith("#"):
+            if idx == len(chunks) - 1:
+                unterminated_comment = True
+            continue
+        if line == "" and state != "quoted":
+            continue
+        kept.append(line)
+        state = _quote_state_after_line(line, delimiter, state)
+    return kept, unterminated_comment
+
+
 def fail(msg):
     print(f"[chipseq] metadata_antibodies: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -181,10 +252,20 @@ def read_tsv_or_csv(path, kind):
     # str.splitlines(): it also splits on \x1c-\x1e, \x0b, \x0c, \x85 and
     # U+2028/U+2029, which would silently drop a trailing \x1c from a cell.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = [ln for ln in text.split("\n") if ln != "" and not ln.startswith("#")]
+    delimiter = "," if kind == "csv" else "\t"
+    # R4-1/R4-2: strip blank lines and '#' comments quote-aware (a '#' line
+    # inside a multi-line quoted field is data, not a comment; a trailing
+    # '#' comment with no final newline is refused because the engine's CSV
+    # parser treats EOF inside a comment as a record and fails).
+    lines, unterminated_comment = table_lines_without_comments(text, delimiter)
+    if unterminated_comment:
+        fail(
+            f"{path} ends with a '#' comment line without a final newline; "
+            "the engine's CSV parser treats EOF inside a comment as a record "
+            "— add a final newline or remove the trailing comment"
+        )
     if not lines:
         fail(f"{path} is empty (expected a header row with an 'antibody' column)")
-    delimiter = "," if kind == "csv" else "\t"
     try:
         rows = list(csv.reader(
             io.StringIO("\n".join(lines) + "\n"), delimiter=delimiter, strict=True

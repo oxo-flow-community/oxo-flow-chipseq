@@ -104,15 +104,21 @@ git clone https://github.com/oxo-flow-community/oxo-flow-chipseq.git
   trimmed like the engine (`Trim::All`, Rust `White_Space` — which excludes
   `\x1c`-`\x1f`, so a header `antibody\x1c` is not accepted as `antibody`),
   must contain exactly one `antibody` column (duplicates are refused; the
-  engine would bind the last one), and `#` comments are only honored on
-  LF/CRLF line endings — a table with bare-CR rows plus `#` comments fails
-  closed because the engine's comments end only at LF. Rows split on CR/LF
+  engine would bind the last one). `#` comments are stripped quote-aware (a
+  `#` line inside a multi-line quoted field is data, not a comment) and must
+  be LF/CRLF-terminated: a table with bare-CR rows plus `#` comments fails
+  closed (the engine's comments end only at LF), and a trailing `#` comment
+  without a final newline fails closed (the engine's CSV parser treats EOF
+  inside a comment as a record and fails parsing). Rows split on CR/LF
   only — never on `\x1c`-`\x1e`/`\x0b`/`\x0c`/`\x85`/U+2028/U+2029. On TSV/CSV
   cells the engine trims **leading and trailing** Unicode whitespace before
   applying its checks, whereas the helpers read cells verbatim, so the
   helpers are strictly more conservative there (the engine remains
   canonical; the helpers are a conservative preflight subset, not a complete
-  parity proof). Rows are
+  parity proof). Known helper-looser metadata-semantics limit: a
+  control/non-IP sample carrying a non-empty `antibody` label that no IP
+  sample shares passes both helpers while the engine fails multi-antibody
+  planning (missing consensus input). Rows are
   matched to each `[[pairs]]` entry: a pair is covered by its `pair_id` row,
   or by rows for its experiment and control samples when the `pair_id` row
   is absent (a pair without a control needs its experiment row); rows outside
