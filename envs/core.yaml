@@ -1,4 +1,5 @@
-# Replaces docker.io/library/ubuntu:20.04 utility rules (modeled on oxo-flow-mag envs/gunzip.yaml).
+# Replaces the upstream container-based utility rules (upstream used the
+# ubuntu:20.04 container image; modeled on the oxo-flow-mag gunzip env).
 name: core
 channels:
   - conda-forge

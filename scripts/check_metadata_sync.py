@@ -47,7 +47,19 @@ falling back to the workflow value when the profile omits the key). Without
 `--profile`, only the workflow file is read and profile overrides are not
 applied. Extension dispatch is case-sensitive (`.tsv`/`.txt`/no extension =
 tab, `.csv` = comma, `.json` = JSON, other extensions unsupported), tabular
-parsing ignores empty lines plus lines starting with `#`, and JSON is strict
+parsing ignores empty lines plus `#` comment lines quote-aware (a `#` line
+inside a multi-line quoted field is data, not a comment; comments must be
+LF/CRLF-terminated — a table combining bare-CR line endings with `#` comments
+is rejected because the engine's CSV comments end only at LF and would
+otherwise swallow rows, and a trailing `#` comment without a final newline is
+rejected because the engine's CSV parser treats EOF inside a comment as a
+record and fails parsing); tabular rows are split on CR/LF (`\\r` and `\\r\\n` normalized
+to `\\n`, the engine's CSV record terminators) — Python `splitlines()`'s extra
+separators (`\\x1c`–`\\x1e`, `\\x0b`, `\\x0c`, `\\x85`, U+2028/U+2029) are ordinary
+cell characters, never row breaks — and header names are trimmed with Rust
+`White_Space` (like the engine's `Trim::All`, which excludes `\\x1c`–`\\x1f`)
+and must contain exactly one `antibody` column (duplicates are rejected
+because the engine binds the last column). JSON is strict
 UTF-8 without BOM. JSON parsing rejects null values, duplicate keys,
 non-standard constants, lone UTF-16 surrogates, non-finite numbers, integers
 outside signed 64-bit range, and nesting deeper than 64 levels (catching
@@ -56,9 +68,20 @@ outside signed 64-bit range, and nesting deeper than 64 levels (catching
 integers; JSON floating-point numbers (including raw `-0`, which the
 engine treats as float `-0.0`), arrays, and objects are rejected
 conservatively (the engine accepts float antibodies and is canonical for
-their formatting). These
+their formatting). Tabular `antibody` cells and JSON `antibody` strings must
+additionally match the engine's multi-antibody wildcard-planning safe default
+character set `^[A-Za-z0-9._/-]+$` (the engine states this set in its
+planning error): values with spaces, colons, quotes, non-ASCII letters, etc.
+pass metadata loading but fail multi-antibody planning, so they are rejected
+here instead of reporting a sync-OK run the engine would refuse;
+leading/trailing whitespace is never silently stripped into a different
+value. These
 conservative limits can reject some engine-accepted edge forms; the engine
-remains canonical. Exit code 0 means the paths match, the table is readable
+remains canonical. Known helper-looser metadata-semantics limit (out of this
+preflight's scope): a control/non-IP sample carrying a non-empty `antibody`
+label that no IP sample shares passes this helper while the engine fails
+multi-antibody planning (missing consensus input). Exit code 0 means the
+paths match, the table is readable
 and exposes antibody, pair coverage and extra-row checks pass, and the
 effective `multi_antibody = true` has at least one non-empty antibody value;
 non-zero prints an actionable error.
@@ -67,8 +90,133 @@ import csv
 import io
 import json
 import math
+import re
 import sys
 from pathlib import Path
+
+# The engine's multi-antibody wildcard planner interpolates each distinct
+# antibody value into rule paths and validates it against its safe default
+# character set. Engine 0.38.0 states the set directly in its planning error
+# ("Wildcard 'antibody' has value ... outside the safe default character set
+# (^[A-Za-z0-9._/-]+$)"). Values outside it pass metadata loading but fail
+# planning with rc!=0, so this helper rejects them up front instead of
+# reporting a sync-OK run that the engine would refuse. The engine enforces
+# the set only when it binds metadata antibody values to the `antibody`
+# wildcard while planning the multi-antibody fan-out (rule-path
+# interpolation); metadata loading itself accepts any string, so a
+# single-antibody run could proceed where this helper refuses — a deliberate
+# conservative-subset trade-off. Matching uses fullmatch (a \Z anchor): a
+# `$`-anchored match would admit one trailing newline, which the engine
+# rejects. Because no whitespace is in the set, leading/trailing whitespace
+# can no longer be silently stripped into a different (engine-accepted)
+# value. Empty values stay allowed (rows without an antibody are skipped).
+# Loader asymmetry (probed on 0.38.0, cross-checked with csv `Trim::All`):
+# on the JSON path the engine binds the exact string this helper sees. On the
+# TSV/CSV path the engine trims leading AND trailing Unicode whitespace from
+# cells (spaces, tabs, CR/LF, \x0b \x0c \x85 U+00A0 U+2028 U+2029, NBSP etc.)
+# while keeping interior characters and rejecting \x1c-\x1f/NUL anywhere.
+# This helper reads cell values verbatim (no trim) and never rewrites them:
+# for cell values it rejects strictly a superset of what the engine's safe
+# set rejects (every value the helper accepts is already `[A-Za-z0-9._/-]`,
+# which has no leading/trailing whitespace for trimming to alter). Additional
+# conservative refusals beyond the safe set: duplicate `antibody` headers
+# (engine: last column wins), bare-CR + `#` comment tables, and single-
+# antibody runs with unusual labels. Like the float-antibody rejection, this
+# is unconditional and conservative; this helper is a conservative fail-
+# closed preflight, not a complete proof of parity with the engine's loader
+# for every table layout (the engine remains canonical).
+ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+# Rust str::trim() White_Space (engine csv Trim::All on headers): Python
+# str.isspace() MINUS U+001C-U+001F. str.strip() would also strip \x1c-\x1f
+# from a header so 'antibody\x1c' would look like `antibody` here while
+# the engine keeps it and fails multi-antibody planning.
+RUST_WHITESPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0"
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f"
+    "\u3000"
+)
+
+
+def trim_header_name(text):
+    """Trim header whitespace with Rust White_Space semantics (not \x1c-\x1f)."""
+    return text.strip(RUST_WHITESPACE)
+
+
+def check_antibody_charset(value, where):
+    """Fail closed on antibody strings the engine's wildcard planner rejects."""
+    if value and not ANTIBODY_SAFE_RE.fullmatch(value):
+        raise ValueError(
+            "string %r is outside the engine's safe default character set "
+            "^[A-Za-z0-9._/-]+$ (multi-antibody wildcard planning rejects "
+            "it; use only A-Z a-z 0-9 . _ / - characters)" % (value,)
+        )
+
+def _quote_state_after_line(line, delimiter, state):
+    """Advance CSV quote state across one physical line (no LF included)."""
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if state == "quoted":
+            if ch == '"':
+                if i + 1 < n and line[i + 1] == '"':
+                    i += 2
+                    continue
+                state = "after_quote"
+                i += 1
+                continue
+            i += 1
+            continue
+        if state == "after_quote":
+            state = "start" if ch == delimiter else "plain"
+            i += 1
+            continue
+        if state == "start":
+            if ch == '"':
+                state = "quoted"
+            elif ch != delimiter:
+                state = "plain"
+            i += 1
+            continue
+        # state == "plain"
+        if ch == delimiter:
+            state = "start"
+        i += 1
+    if state == "quoted":
+        return "quoted"
+    return "start"
+
+
+def table_lines_without_comments(text, delimiter):
+    """Filter blank lines and '#' comments quote-aware over LF-normalized text.
+
+    Returns (kept_lines, eof_comment_without_newline). Comment lines are
+    physical lines starting with '#' at a record start outside quoted fields
+    (the engine's CSV comment model; comments end at LF and bare-CR comments
+    are refused before this call). Quote state is tracked across lines so a
+    '#' line inside a multi-line quoted field is kept as data — dropping it
+    would silently change the quoted cell's value versus the engine. A
+    trailing '#' comment line with no final newline is reported because the
+    engine's CSV parser treats EOF inside a comment as a record and fails.
+    """
+    kept = []
+    state = "start"
+    unterminated_comment = False
+    chunks = text.split("\n")
+    for idx, line in enumerate(chunks):
+        if state == "start" and line.startswith("#"):
+            if idx == len(chunks) - 1:
+                unterminated_comment = True
+            continue
+        if line == "" and state != "quoted":
+            continue
+        kept.append(line)
+        state = _quote_state_after_line(line, delimiter, state)
+    return kept, unterminated_comment
+
 
 if sys.version_info >= (3, 11):
     import tomllib as _tomllib
@@ -480,8 +628,11 @@ def validate_json_document(value, where="metadata"):
 def json_antibody_text(value, where):
     """Convert a supported JSON antibody scalar; reject floats/containers."""
     if isinstance(value, str):
-        text = value.strip()
-        return text or None
+        try:
+            check_antibody_charset(value, where)
+        except ValueError as exc:
+            raise ValueError("`antibody` at %s %s" % (where, exc))
+        return value or None
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
@@ -633,18 +784,48 @@ def parse_json_metadata(resolved):
 
 def parse_tabular_metadata(resolved, kind):
     try:
-        text = resolved.read_text(encoding="utf-8-sig")
+        # Decode bytes directly so CR characters are still distinguishable
+        # (CRLF, bare CR and LF are normalized below explicitly).
+        text = resolved.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise SystemExit(
             "ERROR: cannot read metadata_file %s: %s" % (resolved, exc)
         )
-    lines = [ln for ln in text.splitlines() if ln != "" and not ln.startswith("#")]
+    # F5: the engine's CSV `InComment` state ends ONLY at '\n'. On a table with
+    # bare-CR row endings, a '#' comment line swallows all following rows until
+    # a '\n' (or EOF) — or breaks record field counts — so the engine fails
+    # planning where a CR-normalizing reader would report OK. Fail closed on
+    # bare-CR line endings combined with '#' comment lines.
+    if re.search(r"\r(?!\n)", text) and any(
+            ln.startswith("#") for ln in re.split(r"\r\n|\r|\n", text)):
+        raise SystemExit(
+            "ERROR: metadata_file %s has '#' comment lines on a table with "
+            "bare-CR line endings; the engine ends comments only at LF, which "
+            "can swallow rows — use LF or CRLF line endings (or remove the "
+            "comments)" % resolved
+        )
+    # LF-only row model (CRLF/CR normalized to LF explicitly above). Never use
+    # str.splitlines(): it also splits on \x1c-\x1e, \x0b, \x0c, \x85 and
+    # U+2028/U+2029, which would silently drop a trailing \x1c from a cell.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    delimiter = "," if kind == "csv" else "\t"
+    # R4-1/R4-2: strip blank lines and '#' comments quote-aware (a '#' line
+    # inside a multi-line quoted field is data, not a comment; a trailing
+    # '#' comment with no final newline is refused because the engine's CSV
+    # parser treats EOF inside a comment as a record and fails).
+    lines, unterminated_comment = table_lines_without_comments(text, delimiter)
+    if unterminated_comment:
+        raise SystemExit(
+            "ERROR: metadata_file %s ends with a '#' comment line without a "
+            "final newline; the engine's CSV parser treats EOF inside a "
+            "comment as a record — add a final newline or remove the trailing "
+            "comment" % resolved
+        )
     if not lines:
         raise SystemExit(
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
             % resolved
         )
-    delimiter = "," if kind == "csv" else "\t"
     try:
         rows = list(csv.reader(
             io.StringIO("\n".join(lines) + "\n"), delimiter=delimiter, strict=True
@@ -658,11 +839,20 @@ def parse_tabular_metadata(resolved, kind):
             "ERROR: metadata_file %s is empty (expected a header row with an 'antibody' column)"
             % resolved
         )
-    header = [h.strip() for h in rows[0]]
+    header = [trim_header_name(h) for h in rows[0]]
     if "antibody" not in header:
         raise SystemExit(
             "ERROR: metadata_file %s has no `antibody` column/key (headers: %s)"
             % (resolved, header)
+        )
+    # F3: the engine inserts every column into its row map keyed by the
+    # trimmed header name, so the LAST 'antibody' column wins; header.index()
+    # would validate only the first. Fail closed on duplicate headers.
+    if header.count("antibody") > 1:
+        raise SystemExit(
+            "ERROR: metadata_file %s has duplicate `antibody` header columns "
+            "(after trimming header whitespace); the engine binds only the "
+            "last one — remove the duplicate column" % resolved
         )
     antibody_col = header.index("antibody")
     expected_fields = len(header)
@@ -681,8 +871,16 @@ def parse_tabular_metadata(resolved, kind):
                 % (resolved, record)
             )
         sample_ids.append(sample)
-        value = row[antibody_col].strip()
+        value = row[antibody_col]
         if value:
+            try:
+                check_antibody_charset(
+                    value, "record %d" % record)
+            except ValueError as exc:
+                raise SystemExit(
+                    "ERROR: metadata_file %s antibody column %s"
+                    % (resolved, exc)
+                )
             antibody_values.append(value)
     check_duplicate_ids(resolved, sample_ids)
     return {

@@ -3,7 +3,7 @@
 # with plotly 5.24.1 + kaleido 0.2.1 (pip): the repo's multiqc_config.yml sets
 # export_plots: true, and kaleido >=1 (conda python-kaleido, the only conda
 # packaging left) refuses to render without a Chrome browser
-# (ChromeNotFoundError, live run 2026-12-13); kaleido 0.2.1 bundles its own
+# (ChromeNotFoundError, observed run 2026-12-13); kaleido 0.2.1 bundles its own
 # renderer. kaleido=0.2.1 no longer exists on conda-forge, hence the pip
 # section.
 name: multiqc

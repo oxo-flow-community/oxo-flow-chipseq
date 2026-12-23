@@ -3029,6 +3029,775 @@ print("fallback tomllib parity OK")
     )
 
 
+@test
+def metadata_antibody_charset_engine_parity():
+    """Antibody values outside the engine's multi-antibody wildcard safe
+    default character set (engine 0.38.0 planning error text:
+    ^[A-Za-z0-9._/-]+$) must be rejected by both helpers fail-closed, and
+    accepted when inside the set. On the cases tested here helpers never
+    accept what the engine rejects: on TSV/CSV values the helpers are
+    strictly stricter than the engine's trim. This asserts tested cases,
+    not a universal parity guarantee for every table layout."""
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-charset-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw",
+                       target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        base_text = re.sub(
+            r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+            'metadata_file = "samples.json"', base_text,
+        )
+        (ws / "main.oxoflow").write_text(base_text, encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        json_path = ws / "samples.json"
+        tsv_path = ws / "samples.tsv"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+
+        def write_json(value):
+            rows = [{"sample": s, "antibody": (value if i < 2 else "")}
+                    for i, s in enumerate(samples)]
+            json_path.write_text(json.dumps(rows), encoding="utf-8")
+
+        def write_tsv(value):
+            tsv_path.write_text(
+                "sample\tantibody\n"
+                + "".join(
+                    "%s\t%s\n" % (s, (value if i < 2 else ""))
+                    for i, s in enumerate(samples)),
+                encoding="utf-8",
+            )
+
+        def run_sync():
+            return subprocess.run(
+                [sys.executable, str(sync_script), "main.oxoflow",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=60,
+            )
+
+        def run_ab(path=None, script=None):
+            return subprocess.run(
+                [sys.executable, str(script or ab_script),
+                 str(path or json_path)],
+                cwd=str(ws), capture_output=True, text=True, timeout=60,
+            )
+
+        def run_engine():
+            return subprocess.run(
+                [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=180,
+            )
+
+        # Values the engine's wildcard planner rejects (empirically probed
+        # against engine 0.38.0; it prints the safe set in the error).
+        # Trailing LF/CR/CRLF/NUL are included: a `$`-anchored regex match
+        # admits one trailing newline, which the engine still rejects, so
+        # the guard must use a fullmatch/\Z anchor.
+        bad_values = ("a b", "H3K4:me3", " x", "x ", "a+b", "a,b", "a;b",
+                      "a'b", 'a"b', "a|b", "a$b", "h\xe9llo", "a\x00b",
+                      "H3K4me3\n", "a\n", "H3K4me3\r", "H3K4me3\r\n",
+                      "H3K4me3\x00")
+        for value in bad_values:
+            write_json(value)
+            ab = run_ab()
+            assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            assert "safe default character set" in ab.stderr, (value, ab.stderr)
+            assert "Traceback" not in ab.stderr, (value, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0, (value, sync.stdout, sync.stderr)
+            assert "safe default character set" in sync.stderr, (
+                value, sync.stderr)
+            assert "Traceback" not in sync.stderr, (value, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode != 0 and (
+                "safe default character set" in engine.stderr
+                or "Wildcard 'antibody'" in engine.stderr
+            ), (value, engine.stderr[-1500:])
+
+        # TSV/CSV path parity: unsafe or whitespace-padded cells are
+        # rejected with no silent strip() normalization.
+        for value in ("a b", " x", "x ", "H3K4:me3", "   "):
+            write_tsv(value)
+            ab = run_ab(tsv_path)
+            assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                value, sync.stdout, sync.stderr)
+
+        # Quoted-TSV cells reach the guard verbatim (csv.reader reassembles
+        # quoted fields), so both helpers fail closed on them. Engine probe
+        # (F1 verification, pinned 0.38.0): the engine's TSV loader TRIMS
+        # trailing whitespace of quoted cells (LF/CR/CRLF/multiple LF/tab/
+        # space all plan clean, rc=0, zero safe-default hits) but PRESERVES
+        # internal newlines (a\nb -> rc!=0). So on the TSV path the helpers
+        # are strictly more conservative on trailing-whitespace values and
+        # equal on internal-newline values; the engine binds the exact
+        # string only on the JSON path, where parity is asserted above.
+        tsv_text = (ws / "main.oxoflow").read_text(encoding="utf-8")
+        tsv_main = re.sub(
+            r'(?m)^metadata_file = "samples\.json"$',
+            'metadata_file = "samples.tsv"', tsv_text)
+        (ws / "main.oxoflow").write_text(tsv_main, encoding="utf-8")
+        import csv as _csv
+
+        def write_quoted_tsv(value):
+            with open(tsv_path, "w", encoding="utf-8", newline="") as fh:
+                writer = _csv.writer(fh, delimiter="\t")
+                writer.writerow(["sample", "antibody"])
+                for i, s in enumerate(samples):
+                    writer.writerow([s, value if i < 2 else ""])
+
+        # Helpers reject every quoted-TSV newline form.
+        for value in ("H3K4me3\n", "a\nb", "H3K4me3\r", "H3K4me3\r\n"):
+            write_quoted_tsv(value)
+            ab = run_ab(tsv_path)
+            assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                value, sync.stdout, sync.stderr)
+        # Engine direction: internal newline rejected; trailing whitespace
+        # trimmed to a clean label (helper is stricter — no unsafe run).
+        for value, engine_rejects in (("a\nb", True), ("H3K4me3\n", False),
+                                      ("H3K4me3\r\n", False)):
+            write_quoted_tsv(value)
+            engine = run_engine()
+            if engine_rejects:
+                assert engine.returncode != 0 and (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (value, engine.returncode, engine.stderr[-800:])
+            else:
+                assert engine.returncode == 0 and not (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (value, engine.returncode, engine.stderr[-800:])
+        (ws / "main.oxoflow").write_text(tsv_text, encoding="utf-8")
+
+        # F2: TSV/CSV rows are split on CR/LF only, matching the engine's row
+        # model. Python's str.splitlines() also splits on \x1c-\x1e, \x0b,
+        # \x0c, \x85 and U+2028/U+2029, which used to truncate a trailing
+        # \x1c (etc.) off an antibody cell before the charset guard ran
+        # (helpers OK while the engine rejected the value). Engine facts
+        # probed on 0.38.0:
+        #   - \x1c-\x1f and NUL anywhere in a cell: engine rejects;
+        #   - trailing Unicode whitespace (space/tab/LF/CR/CRLF/\x0b/\x0c/
+        #     \x85/U+2028/U+2029): engine trims and accepts; the verbatim
+        #     helpers reject (stricter = safe direction only);
+        #   - \x0b/\x0c/\x85/U+2028/U+2029 mid-cell: engine rejects;
+        #   - bare-CR and CRLF row terminators WITHOUT '#' comments: both accept.
+        def set_metadata_file(name):
+            text = (ws / "main.oxoflow").read_text(encoding="utf-8")
+            text = re.sub(
+                r'(?m)^metadata_file = "samples\.(json|tsv|csv|txt)"$',
+                'metadata_file = "%s"' % name, text)
+            (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        def table_delim(name):
+            return "," if name.endswith(".csv") else "\t"
+
+        def write_table(name, value):
+            with open(ws / name, "w", encoding="utf-8", newline="") as fh:
+                writer = _csv.writer(fh, delimiter=table_delim(name))
+                writer.writerow(["sample", "antibody"])
+                for i, s in enumerate(samples):
+                    writer.writerow([s, value if i < 2 else ""])
+
+        def engine_msg(proc):
+            return (proc.stderr or "")[-800:]
+
+        for name in ("samples.tsv", "samples.csv"):
+            set_metadata_file(name)
+            table = ws / name
+            # Unsafe separator/NUL bytes in cells: helpers AND engine reject.
+            for value in ("H3K4me3\x1c", "H3K4me3\x1d", "H3K4me3\x1e",
+                          "H3K4\x1cme3", "H3K4me3\x1f", "H3K4me3\x00"):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and (
+                    "safe default character set" in ab.stderr
+                    or "NUL" in ab.stderr), (
+                    name, value, ab.stdout, ab.stderr)
+                assert "Traceback" not in ab.stderr, (name, value, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode != 0 and (
+                    "safe default character set" in sync.stderr
+                    or "NUL" in sync.stderr), (
+                    name, value, sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode != 0 and (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (name, value, engine.returncode, engine_msg(engine))
+            # Trailing Unicode whitespace: engine trims and accepts; the
+            # verbatim-reading helpers reject (strictly stricter, safe side).
+            for value in ("H3K4me3\x0b", "H3K4me3\x0c", "H3K4me3\x85",
+                          "H3K4me3\u2028", "H3K4me3\u2029",
+                          "H3K4me3\n", "H3K4me3\r\n", "H3K4me3 "):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                    name, value, ab.stdout, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode != 0 and "safe default character set" in sync.stderr, (
+                    name, value, sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode == 0 and not (
+                    "safe default character set" in engine.stderr
+                    or "Wildcard 'antibody'" in engine.stderr
+                ), (name, value, engine.returncode, engine_msg(engine))
+            # Mid-cell Unicode whitespace and \x1f: helpers and engine reject.
+            for value in ("H3K4\x0bme3", "H3K4\x0cme3", "H3K4\x85me3",
+                          "H3K4\u2028me3", "H3K4\u2029me3", "H3K4\x1fme3"):
+                write_table(name, value)
+                ab = run_ab(table)
+                assert ab.returncode != 0 and "safe default character set" in ab.stderr, (
+                    name, value, ab.stdout, ab.stderr)
+                engine = run_engine()
+                assert engine.returncode != 0, (
+                    name, value, engine.returncode, engine_msg(engine))
+            # Row terminators (no '#' comments): bare CR and CRLF accepted.
+            for eol in ("\r", "\r\n"):
+                delim = table_delim(name)
+                raw = eol.join(
+                    ["sample" + delim + "antibody"]
+                    + ["%s%s%s" % (s, delim, "H3K4me3" if i < 2 else "")
+                       for i, s in enumerate(samples)]) + eol
+                with open(table, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(raw)
+                ab = run_ab(table)
+                assert ab.returncode == 0 and "H3K4me3" in ab.stdout, (
+                    name, repr(eol), ab.stdout, ab.stderr)
+                sync = run_sync()
+                assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                    name, repr(eol), sync.stdout, sync.stderr)
+                engine = run_engine()
+                assert engine.returncode == 0, (
+                    name, repr(eol), engine.returncode, engine_msg(engine))
+        set_metadata_file("samples.json")
+
+        # Values inside the engine's safe set pass helpers and engine alike.
+        for value in ("H3K4me3", "a/b", "a.b", "a_b", "a-b", ".", "-", "_",
+                      "NFkB_p65-1.0/rep2"):
+            write_json(value)
+            ab = run_ab()
+            assert ab.returncode == 0 and ab.stdout.split() == [value], (
+                value, ab.stdout, ab.stderr)
+            sync = run_sync()
+            assert sync.returncode == 0 and "OK:" in sync.stdout, (
+                value, sync.stdout, sync.stderr)
+            engine = run_engine()
+            assert engine.returncode == 0, (value, engine.stderr[-1500:])
+
+        # Mutation: disabling the safe-set guard flips metadata_antibodies
+        # back to accepting 'a b', proving the guard (not strip()) is what
+        # the rejection tests above exercise.
+        mutated = ws / "mutated_ab.py"
+        src = ab_script.read_text(encoding="utf-8")
+        needle = "if value and not ANTIBODY_SAFE_RE.fullmatch(value):"
+        assert needle in src, src[:2000]
+        mutated.write_text(src.replace(needle, "if False:"), encoding="utf-8")
+        write_json("a b")
+        m = run_ab(script=mutated)
+        assert m.returncode == 0 and m.stdout.splitlines() == ["a b"], (
+            m.stdout, m.stderr)
+
+        # F1 mutation: restoring the old `$` anchor + .match (which admits
+        # one trailing newline) must flip the helper back to accepting
+        # "H3K4me3\n" — proving the fullmatch anchor is load-bearing.
+        f1 = ws / "mutated_ab_dollar.py"
+        f1_src = src.replace(
+            'ANTIBODY_SAFE_RE = re.compile(r"[A-Za-z0-9._/-]+")',
+            'ANTIBODY_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")').replace(
+            "ANTIBODY_SAFE_RE.fullmatch(value)",
+            "ANTIBODY_SAFE_RE.match(value)")
+        assert f1_src != src
+        f1.write_text(f1_src, encoding="utf-8")
+        write_json("H3K4me3\n")
+        mf = run_ab(script=f1)
+        # The $-anchor mutant accepts the newline-bearing value and passes
+        # the RAW string through (value + print newline), demonstrating the
+        # exact bypass the fullmatch anchor closes.
+        assert mf.returncode == 0 and mf.stdout == "H3K4me3\n\n", (
+            mf.stdout, mf.stderr)
+
+        # Same mutation applied to a copy of check_metadata_sync.py: the
+        # helper must then accept what the real helper rejects. The copy
+        # resolves the vendored _tomllib fallback from its own directory,
+        # so that package is staged beside it for pre-3.11 interpreters.
+        mutated_sync = ws / "mutated_sync.py"
+        shutil.copytree(str(H.ROOT / "scripts" / "_tomllib"),
+                        str(ws / "_tomllib"))
+        sync_src = sync_script.read_text(encoding="utf-8")
+        assert needle in sync_src, sync_src[:2000]
+        mutated_sync.write_text(
+            sync_src.replace(needle, "if False:"), encoding="utf-8")
+        ms = subprocess.run(
+            [sys.executable, str(mutated_sync), "main.oxoflow",
+             "--profile", "multi_antibody"],
+            cwd=str(ws), capture_output=True, text=True, timeout=60,
+        )
+        assert ms.returncode == 0 and "OK:" in ms.stdout, (
+            ms.stdout, ms.stderr)
+
+        # F2 mutation: restoring str.splitlines() in helper copies flips
+        # them back to accepting a trailing \x1c cell — the separator is
+        # treated as a line break, truncating the cell to "H3K4me3" before
+        # the charset guard runs (the exact helper-OK/engine-fail bypass).
+        f2 = ws / "mutated_ab_splitlines.py"
+        f2_src = src.replace('text.split("\\n")', "text.splitlines()")
+        assert f2_src != src, "F2 split anchor missing in metadata_antibodies"
+        f2.write_text(f2_src, encoding="utf-8")
+        write_table("samples.tsv", "H3K4me3\x1c")
+        m2 = run_ab(tsv_path, script=f2)
+        assert m2.returncode == 0 and m2.stdout == "H3K4me3\n", (
+            m2.stdout, m2.stderr)
+        set_metadata_file("samples.tsv")
+        write_table("samples.tsv", "H3K4me3\x1c")
+        sync_src = sync_script.read_text(encoding="utf-8")
+        assert 'text.split("\\n")' in sync_src, "F2 split anchor missing in sync"
+        f2_sync = ws / "mutated_sync_splitlines.py"
+        f2_sync.write_text(
+            sync_src.replace('text.split("\\n")', "text.splitlines()"),
+            encoding="utf-8")
+        ms2 = subprocess.run(
+            [sys.executable, str(f2_sync), "main.oxoflow",
+             "--profile", "multi_antibody"],
+            cwd=str(ws), capture_output=True, text=True, timeout=60,
+        )
+        assert ms2.returncode == 0 and "OK:" in ms2.stdout, (
+            ms2.stdout, ms2.stderr)
+        set_metadata_file("samples.json")
+
+
+@test
+def metadata_header_and_comment_engine_parity():
+    """F3/F4/F5 regression cases: duplicate antibody headers, header trims
+    with Rust White_Space (excluding \\x1c-\\x1f), and bare-CR '#' comments —
+    Engine 0.38.0 directions are asserted per tested case, and mutants
+    disabling each guard reproduce the helper-OK/engine-fail. Comment/quote
+    EOF cases (R4-1/R4-2) live in
+    metadata_comment_eof_and_quoted_comment_engine_parity."""
+    import csv as _csv
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-f345-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def set_table(name):
+            text = re.sub(r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+                          'metadata_file = "%s"' % name, base_text)
+            (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        def write_raw(name, raw_bytes):
+            (ws / name).write_bytes(raw_bytes)
+            set_table(name)
+
+        def run_engine():
+            return subprocess.run(
+                [H.OXO, "dry-run", "main.oxoflow", "--rerun",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=180)
+
+        def run_sync(script=None):
+            return subprocess.run(
+                [sys.executable, str(script or sync_script),
+                 "main.oxoflow", "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=60)
+
+        def run_ab(path, script=None):
+            return subprocess.run(
+                [sys.executable, str(script or ab_script), str(path)],
+                cwd=str(ws), capture_output=True, text=True, timeout=60)
+
+        def make_mutant(tag, orig, replacements):
+            mdir = ws / ("mut_" + tag)
+            mdir.mkdir(exist_ok=True)
+            src = orig.read_text(encoding="utf-8")
+            for old, new in replacements:
+                assert src.count(old) == 1, (orig.name, old[:60], src.count(old))
+                src = src.replace(old, new)
+            out = mdir / orig.name
+            out.write_text(src, encoding="utf-8")
+            if orig.name == "check_metadata_sync.py":
+                shutil.copytree(str(H.ROOT / "scripts" / "_tomllib"),
+                                str(mdir / "_tomllib"))
+            return out
+
+        def assert_both_reject(p, why):
+            ab = run_ab(p)
+            sy = run_sync()
+            assert ab.returncode != 0 and "Traceback" not in ab.stderr, (
+                why, ab.stdout, ab.stderr)
+            assert sy.returncode != 0 and "Traceback" not in sy.stderr, (
+                why, sy.stdout, sy.stderr)
+
+        # ---- F3: duplicate `antibody` headers (engine last column wins) ----
+        for name, delim in (("dup.tsv", "\t"), ("dup.csv", ",")):
+            hdrs = ("sample" + delim + "antibody" + delim + "antibody",
+                    "sample" + delim + "antibody" + delim + "antibody ",
+                    "sample" + delim + "antibody" + delim + " antibody")
+            for h in hdrs:
+                rows = [h]
+                for i, s in enumerate(samples):
+                    c1 = "H3K4me3" if i < 2 else ""
+                    c2 = "a b" if i < 2 else ""
+                    rows.append(delim.join([s, c1, c2]))
+                write_raw(name, ("\n".join(rows) + "\n").encode())
+                assert_both_reject(ws / name, (name, h))
+                for r in (run_ab(ws / name), run_sync()):
+                    assert "duplicate" in r.stderr, (h, r.stderr)
+                e = run_engine()
+                assert e.returncode != 0 and "safe default character set" in e.stderr, (
+                    name, h, e.returncode, e.stderr[-800:])
+            # Both columns safe: engine accepts (last wins = H3K4me3); the
+            # helpers refuse duplicate headers conservatively (safe side).
+            rows = ["sample" + delim + "antibody" + delim + "antibody"]
+            for i, s in enumerate(samples):
+                v = "H3K4me3" if i < 2 else ""
+                rows.append(delim.join([s, v, v]))
+            write_raw(name, ("\n".join(rows) + "\n").encode())
+            e = run_engine()
+            assert e.returncode == 0, (name, e.stderr[-800:])
+            assert_both_reject(ws / name, (name, "both-safe duplicate"))
+
+        # Mutation F3: remove duplicate-header check -> old header.index behavior
+        rows = ["sample\tantibody\tantibody"]
+        for i, s in enumerate(samples):
+            c1 = "H3K4me3" if i < 2 else ""
+            c2 = "a b" if i < 2 else ""
+            rows.append("\t".join([s, c1, c2]))
+        write_raw("dup.tsv", ("\n".join(rows) + "\n").encode())
+        m3_ab = make_mutant("f3ab", ab_script,
+                            [("if header.count(\"antibody\") > 1:",
+                              "if False and header.count(\"antibody\") > 1:")])
+        m3_sy = make_mutant("f3sy", sync_script,
+                            [("if header.count(\"antibody\") > 1:",
+                              "if False and header.count(\"antibody\") > 1:")])
+        m = run_ab(ws / "dup.tsv", script=m3_ab)
+        assert m.returncode == 0 and m.stdout == "H3K4me3\n", (m.stdout, m.stderr)
+        msy = run_sync(script=m3_sy)
+        assert msy.returncode == 0 and "OK:" in msy.stdout, (msy.stdout, msy.stderr)
+        e = run_engine()
+        assert e.returncode != 0 and "safe default character set" in e.stderr, (
+            "engine should reject the dup-header table the mutants accept",
+            e.returncode, e.stderr[-800:])
+
+        # ---- F4: header whitespace trim (Rust White_Space, no \x1c-\x1f) ----
+        for name, delim in (("hdr.tsv", "\t"), ("hdr.csv", ",")):
+            for ch in ("\x1c", "\x1d", "\x1e", "\x1f"):
+                raw = ("sample" + delim + "antibody" + ch + "\n" + "".join(
+                    "%s%s%s\n" % (s, delim, "H3K4me3" if i < 2 else "")
+                    for i, s in enumerate(samples))).encode("utf-8")
+                write_raw(name, raw)
+                assert_both_reject(ws / name, (name, repr(ch)))
+                for r in (run_ab(ws / name), run_sync()):
+                    assert "antibody" in r.stderr, (name, repr(ch), r.stderr)
+                e = run_engine()
+                assert e.returncode != 0 and (
+                    "metadata column 'antibody'" in e.stderr
+                    or "no metadata row defines" in e.stderr), (
+                    name, repr(ch), e.returncode, e.stderr[-800:])
+            # Positive controls: Rust White_Space trims on BOTH ends, so
+            # space/VT-padded headers resolve to `antibody` on both sides.
+            for padded in (" antibody", "antibody ", "antibody\x0b"):
+                raw = ("sample" + delim + padded + "\n" + "".join(
+                    "%s%s%s\n" % (s, delim, "H3K4me3" if i < 2 else "")
+                    for i, s in enumerate(samples))).encode("utf-8")
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                e = run_engine()
+                assert ab.returncode == 0 and ab.stdout.strip() == "H3K4me3", (
+                    padded, ab.stdout, ab.stderr)
+                assert sy.returncode == 0 and "OK:" in sy.stdout, (padded, sy.stderr)
+                assert e.returncode == 0, (padded, e.returncode, e.stderr[-800:])
+
+        # Mutation F4: revert header trim to Python str.strip()
+        write_raw("hdr.tsv", (
+            "sample\tantibody\x1c\n" + "".join(
+                "%s\t%s\n" % (s, "H3K4me3" if i < 2 else "")
+                for i, s in enumerate(samples))).encode("utf-8"))
+        m4_ab = make_mutant("f4ab", ab_script, [(
+            "header = [trim_header_name(h) for h in rows[0]]",
+            "header = [h.strip() for h in rows[0]]")])
+        m4_sy = make_mutant("f4sy", sync_script, [(
+            "header = [trim_header_name(h) for h in rows[0]]",
+            "header = [h.strip() for h in rows[0]]")])
+        m = run_ab(ws / "hdr.tsv", script=m4_ab)
+        assert m.returncode == 0 and m.stdout == "H3K4me3\n", (m.stdout, m.stderr)
+        msy = run_sync(script=m4_sy)
+        assert msy.returncode == 0 and "OK:" in msy.stdout, (msy.stdout, msy.stderr)
+        assert run_engine().returncode != 0
+
+        # ---- F5: '#' comments + bare-CR row endings ----
+        for name, delim in (("c.tsv", "\t"), ("c.csv", ",")):
+            def body(eol):
+                return eol.join(
+                    "%s%s%s" % (s, delim, "H3K4me3" if i < 2 else "")
+                    for i, s in enumerate(samples)) + eol
+            hdr = "sample" + delim + "antibody"
+            bad_tables = (
+                ("pre-header", ("# c\r" + hdr + "\r" + body("\r")).encode()),
+                ("post-header", (hdr + "\r# c\r" + body("\r")).encode()),
+                ("cr-comment-before-lf-rows",
+                 ("# c\r" + hdr + "\n" + body("\n")).encode()),
+            )
+            for label, raw in bad_tables:
+                write_raw(name, raw)
+                assert_both_reject(ws / name, (name, label))
+                for r in (run_ab(ws / name), run_sync()):
+                    assert "bare-CR" in r.stderr, (name, label, r.stderr)
+                e = run_engine()
+                assert e.returncode != 0, (name, label, e.returncode)
+            # Accepted on both sides: LF/CRLF comments (comments end at '\n')
+            # and plain bare-CR rows with NO comments.
+            ok_tables = (
+                ("lf-comment-lf-rows", ("# c\n" + hdr + "\n" + body("\n")).encode()),
+                ("crlf-comment-lf-rows", ("# c\r\n" + hdr + "\n" + body("\n")).encode()),
+                ("crlf-comment-crlf-rows", ("# c\r\n" + hdr + "\r\n" + body("\r\n")).encode()),
+                ("plain-bare-cr-no-comments", (hdr + "\r" + body("\r")).encode()),
+            )
+            for label, raw in ok_tables:
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                e = run_engine()
+                assert ab.returncode == 0 and ab.stdout.strip() == "H3K4me3", (
+                    name, label, ab.stdout, ab.stderr)
+                assert sy.returncode == 0 and "OK:" in sy.stdout, (label, sy.stderr)
+                assert e.returncode == 0, (name, label, e.returncode, e.stderr[-600:])
+
+        # Mutation F5: disable the bare-CR + comment refusal.
+        write_raw("c.tsv", ("# c\rsample\tantibody\r" + "\r".join(
+            "%s\t%s" % (s, "H3K4me3" if i < 2 else "")
+            for i, s in enumerate(samples)) + "\r").encode())
+        guard_old = 'if re.search(r"\\r(?!\\n)", text) and any('
+        guard_new = 'if False and re.search(r"\\r(?!\\n)", text) and any('
+        m5_ab = make_mutant("f5ab", ab_script, [(guard_old, guard_new)])
+        m5_sy = make_mutant("f5sy", sync_script, [(guard_old, guard_new)])
+        m = run_ab(ws / "c.tsv", script=m5_ab)
+        assert m.returncode == 0 and m.stdout.strip() == "H3K4me3", (
+            m.returncode, m.stdout, m.stderr)
+        msy = run_sync(script=m5_sy)
+        assert msy.returncode == 0 and "OK:" in msy.stdout, (msy.stdout, msy.stderr)
+        assert run_engine().returncode != 0
+
+
+@test
+def metadata_comment_eof_and_quoted_comment_engine_parity():
+    """R4-1/R4-2: a trailing '#' comment without a final newline and a '#'
+    line inside a multi-line quoted header must never give helper-OK/
+    engine-fail. Engine 0.38.0 directions are asserted per case, and mutants
+    disabling each guard must reproduce the helper-OK/engine-fail."""
+    import shutil
+
+    with tempfile.TemporaryDirectory(prefix="chip-r4-") as tmp:
+        ws = H.make_workspace(Path(tmp) / "ws")
+        shutil.copytree(str(H.ROOT / "modules"), str(ws / "modules"))
+        (ws / "envs").symlink_to(H.ROOT / "envs", target_is_directory=True)
+        shutil.copytree(str(H.ROOT / "profiles"), str(ws / "profiles"))
+        raw = ws / "test" / "fixtures" / "raw"
+        raw.rmdir()
+        raw.symlink_to(H.ROOT / "test" / "fixtures" / "raw", target_is_directory=True)
+        base_text = (H.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        samples = ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                   "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        ab_script = H.ROOT / "scripts" / "metadata_antibodies.py"
+        sync_script = H.ROOT / "scripts" / "check_metadata_sync.py"
+
+        def set_table(name):
+            text = re.sub(r'(?m)^metadata_file = "test/fixtures/samples\.tsv"$',
+                          'metadata_file = "%s"' % name, base_text)
+            (ws / "main.oxoflow").write_text(text, encoding="utf-8")
+
+        def write_raw(name, raw_bytes):
+            (ws / name).write_bytes(raw_bytes)
+            set_table(name)
+
+        def run_engine():
+            return subprocess.run(
+                [H.OXO, "dry-run", "main.oxoflow", "--rerun",
+                 "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=180)
+
+        def run_sync(script=None):
+            return subprocess.run(
+                [sys.executable, str(script or sync_script),
+                 "main.oxoflow", "--profile", "multi_antibody"],
+                cwd=str(ws), capture_output=True, text=True, timeout=60)
+
+        def run_ab(path, script=None):
+            return subprocess.run(
+                [sys.executable, str(script or ab_script), str(path)],
+                cwd=str(ws), capture_output=True, text=True, timeout=60)
+
+        def make_mutant(tag, orig, replacements):
+            mdir = ws / ("mut_" + tag)
+            mdir.mkdir(exist_ok=True)
+            src = orig.read_text(encoding="utf-8")
+            for old, new in replacements:
+                assert src.count(old) == 1, (orig.name, old[:60], src.count(old))
+                src = src.replace(old, new)
+            out = mdir / orig.name
+            out.write_text(src, encoding="utf-8")
+            if orig.name == "check_metadata_sync.py":
+                shutil.copytree(str(H.ROOT / "scripts" / "_tomllib"),
+                                str(mdir / "_tomllib"))
+            return out
+
+        for name, delim in (("r4.tsv", "\t"), ("r4.csv", ",")):
+            def table(eol="\n", end_eol=True, mid_comment=False):
+                lines = ["sample" + delim + "antibody"]
+                if mid_comment:
+                    lines.append("# mid")
+                for i, s in enumerate(samples):
+                    lines.append("%s%s%s" % (s, delim,
+                                             "H3K4me3" if i < 2 else ""))
+                txt = eol.join(lines)
+                return (txt + (eol if end_eol else "")).encode()
+
+            # ---- R4-1: trailing '#' comment without a final newline ----
+            bad_eof = (
+                ("lf-eof", table() + b"# end comment"),
+                ("crlf-eof", table(eol="\r\n") + b"# end comment"),
+                ("hash-only", table() + b"#"),
+                ("two-comments", table() + b"# c1\n# c2"),
+                ("trailing-spaces", table() + b"# end   "),
+            )
+            for label, raw in bad_eof:
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                assert ab.returncode != 0 and "final newline" in ab.stderr, (
+                    name, label, ab.stdout, ab.stderr)
+                assert sy.returncode != 0 and "final newline" in sy.stderr, (
+                    name, label, sy.stdout, sy.stderr)
+                e = run_engine()
+                assert e.returncode != 0, (name, label, e.returncode, e.stderr[-600:])
+
+            # Positive controls: LF- or CRLF-terminated comments, mid-table
+            # comments, comment after blank line -> helpers AND engine accept.
+            ok_eof = (
+                ("lf-comment-newline", table() + b"# end comment\n"),
+                ("crlf-comment-crlf", table(eol="\r\n") + b"# end comment\r\n"),
+                ("mid-comment", table(mid_comment=True)),
+                ("blank-then-comment", (b"sample" + delim.encode() + b"antibody\n\n# c\n"
+                                        + table().split(b"\n", 1)[1])),
+            )
+            for label, raw in ok_eof:
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                e = run_engine()
+                assert ab.returncode == 0 and ab.stdout.strip() == "H3K4me3", (
+                    name, label, ab.stdout, ab.stderr)
+                assert sy.returncode == 0 and "OK:" in sy.stdout, (label, sy.stderr)
+                assert e.returncode == 0, (name, label, e.returncode, e.stderr[-600:])
+
+            # ---- R4-2: '#' line inside a multi-line quoted header ----
+            rows = ("\n".join(
+                "%s%s%s" % (s, delim, "H3K4me3" if i < 2 else "")
+                for i, s in enumerate(samples)) + "\n").encode()
+            bad_quoted = (
+                ("quoted-hash-multiline",
+                 ("sample" + delim + '"antibody\n#x\n"\n').encode() + rows),
+                ("quoted-hash-close-line2",
+                 ("sample" + delim + '"antibody\n#x"\n').encode() + rows),
+            )
+            for label, raw in bad_quoted:
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                assert ab.returncode != 0 and "antibody" in ab.stderr, (
+                    name, label, ab.stdout, ab.stderr)
+                assert sy.returncode != 0 and "antibody" in sy.stderr, (
+                    name, label, sy.stdout, sy.stderr)
+                e = run_engine()
+                assert e.returncode != 0 and (
+                    "metadata column 'antibody'" in e.stderr
+                    or "no metadata row defines" in e.stderr), (
+                    name, label, e.returncode, e.stderr[-800:])
+            # Positive controls: quoted multi-line headers whose cell trims
+            # to 'antibody' (newline/blank-line padding only, no '#' data).
+            ok_quoted = (
+                ("quoted-newline-pad",
+                 ("sample" + delim + '"antibody\n"\n').encode() + rows),
+                ("quoted-blank-pad",
+                 ("sample" + delim + '"antibody\n\n"\n').encode() + rows),
+            )
+            for label, raw in ok_quoted:
+                write_raw(name, raw)
+                ab = run_ab(ws / name)
+                sy = run_sync()
+                e = run_engine()
+                assert ab.returncode == 0 and ab.stdout.strip() == "H3K4me3", (
+                    name, label, ab.stdout, ab.stderr)
+                assert sy.returncode == 0 and "OK:" in sy.stdout, (label, sy.stderr)
+                assert e.returncode == 0, (name, label, e.returncode, e.stderr[-600:])
+
+        # ---- mutations: each new guard is load-bearing in both helpers ----
+        write_raw("r4.tsv", ("\n".join(
+            ["sample\tantibody"]
+            + ["%s\t%s" % (s, "H3K4me3" if i < 2 else "")
+               for i, s in enumerate(samples)]) + "\n# end comment").encode())
+        r41_old = "if unterminated_comment:"
+        r41_new = "if False and unterminated_comment:"
+        for tag, orig in (("r41ab", ab_script), ("r41sy", sync_script)):
+            mut = make_mutant(tag, orig, [(r41_old, r41_new)])
+            if orig is ab_script:
+                m = run_ab(ws / "r4.tsv", script=mut)
+                assert m.returncode == 0 and m.stdout.strip() == "H3K4me3", (
+                    m.returncode, m.stdout, m.stderr)
+            else:
+                m = run_sync(script=mut)
+                assert m.returncode == 0 and "OK:" in m.stdout, (m.stdout, m.stderr)
+            e = run_engine()
+            assert e.returncode != 0, (tag, e.returncode)
+
+        quoted_bad = ("sample\t\"antibody\n#x\n\"\n" + "\n".join(
+            "%s\t%s" % (s, "H3K4me3" if i < 2 else "")
+            for i, s in enumerate(samples)) + "\n").encode()
+        write_raw("r4.tsv", quoted_bad)
+        r42_old = "lines, unterminated_comment = table_lines_without_comments(text, delimiter)"
+        r42_new = ("lines = [ln for ln in text.split(\"\\n\") "
+                   "if ln != \"\" and not ln.startswith(\"#\")]\n"
+                   "    unterminated_comment = False")
+        for tag, orig in (("r42ab", ab_script), ("r42sy", sync_script)):
+            mut = make_mutant(tag, orig, [(r42_old, r42_new)])
+            if orig is ab_script:
+                m = run_ab(ws / "r4.tsv", script=mut)
+                assert m.returncode == 0 and m.stdout.strip() == "H3K4me3", (
+                    m.returncode, m.stdout, m.stderr)
+            else:
+                m = run_sync(script=mut)
+                assert m.returncode == 0 and "OK:" in m.stdout, (m.stdout, m.stderr)
+            e = run_engine()
+            assert e.returncode != 0, (tag, e.returncode)
+
+
 def main():
     failed = 0
     for fn in TESTS:
