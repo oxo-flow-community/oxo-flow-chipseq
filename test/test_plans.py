@@ -261,6 +261,244 @@ def reference_prep_gated_plan():
     H.assert_runs(p, "reference::chromap_index_build")
 
 
+
+
+@test
+def consensus_branch_matrix_plan():
+    """Every narrow/multi consensus branch and its exact rendered inputs,
+    outputs, argv and portable-header contract are planned (not only the
+    default-path consensus rules)."""
+    # --- single antibody, narrow_peak + multiple_groups -> deseq2_qc_narrow
+    pn = _plan(["--arg", "narrow_peak=true", "--arg", "multiple_groups=true"])
+    H.assert_runs(pn, "consensus::homer_annotate_consensus_narrow",
+                  "consensus::annotate_boolean_peaks_narrow",
+                  "consensus::subread_featurecounts_narrow",
+                  "consensus::deseq2_qc_narrow",
+                  "peaks::plot_homer_annotatepeaks_narrow")
+    H.assert_skips(pn, "consensus::homer_annotate_consensus",
+                   "consensus::annotate_boolean_peaks",
+                   "consensus::subread_featurecounts",
+                   "consensus::deseq2_qc",
+                   "consensus::homer_annotate_consensus_narrow_multi_H3K4me3",
+                   "consensus::annotate_boolean_peaks_narrow_multi_H3K4me3",
+                   "consensus::subread_featurecounts_narrow_multi_H3K4me3",
+                   "consensus::deseq2_qc_narrow_multi_H3K4me3")
+    nbase = "results/bwa/merged_library/macs3/narrow_peak/consensus/H3K4me3/H3K4me3.consensus_peaks"
+    nout = "results/bwa/merged_library/macs3/narrow_peak/consensus/H3K4me3/deseq2/H3K4me3.consensus_peaks"
+    h = H.run_rule(pn, "consensus::homer_annotate_consensus_narrow")
+    assert h["inputs_expanded"] == [nbase + ".bed", "test/fixtures/references/genome.fa",
+                                    "test/fixtures/references/genome.gtf"]
+    assert h["outputs_expanded"] == [nbase + ".annotatePeaks.txt"]
+    assert (f"annotatePeaks.pl {nbase}.bed test/fixtures/references/genome.fa -gid "
+            f"-gtf test/fixtures/references/genome.gtf -cpu 6") in h["command"]
+    b = H.run_rule(pn, "consensus::annotate_boolean_peaks_narrow")
+    assert b["inputs_expanded"] == [nbase + ".boolean.txt", nbase + ".annotatePeaks.txt"]
+    assert b["outputs_expanded"] == [nbase + ".boolean.annotatePeaks.txt"]
+    assert f"cut -f2- {nbase}.annotatePeaks.txt" in b["command"]
+    assert f"wc -l < {nbase}.boolean.txt" in b["command"]
+    assert 'sort -k1,1 -k2,2n' in b["command"] and 'print $0 | "sort' not in b["command"]
+    fc = H.run_rule(pn, "consensus::subread_featurecounts_narrow")
+    assert fc["inputs_expanded"] == [
+        nbase + ".saf",
+        "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+        "results/bwa/merged_library/S1_REP2.mLb.clN.sorted.bam",
+    ]
+    assert fc["outputs_expanded"] == [nbase + ".featureCounts.txt", nbase + ".featureCounts.txt.summary"]
+    assert (f"featureCounts -F SAF -O --fracOverlap 0.2 -p -T 6 -a {nbase}.saf -s 0 "
+            f"-o \"$SCRATCH/featureCounts.txt\" $BAMS") in fc["command"]
+    d = H.run_rule(pn, "consensus::deseq2_qc_narrow")
+    assert d["inputs_expanded"] == [
+        nbase + ".featureCounts.txt",
+        "assets/multiqc/deseq2_pca_header.txt",
+        "assets/multiqc/deseq2_clustering_header.txt",
+    ]
+    assert d["outputs_expanded"] == [
+        nout + ".pca.vals.txt", nout + ".sample.dists.txt",
+        nout + ".pca.vals_mqc.tsv", nout + ".sample.dists_mqc.tsv",
+        nout + ".plots.pdf", nout + ".dds.RData",
+    ]
+    assert f"Rscript scripts/deseq2_qc.r --count_file {nbase}.featureCounts.txt" in d["command"]
+    assert "--outprefix H3K4me3.consensus_peaks" in d["command"]
+    assert "--count_col 7" in d["command"] and "--sample_suffix '.mLb.clN.sorted.bam'" in d["command"]
+    assert "'s/deseq2_pca/deseq2_pca_1/g'" in d["command"] and "sed -i" not in d["command"]
+    plot = H.run_rule(pn, "peaks::plot_homer_annotatepeaks_narrow")
+    assert plot["outputs_expanded"] == [
+        "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt",
+        "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf",
+        "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
+    ]
+    assert "assets/multiqc/peak_annotation_header.txt" in plot["inputs_expanded"]
+    for pair in ("S1_REP1", "S1_REP2"):
+        assert any(f"narrow_peak/{pair}_peaks.annotatePeaks.txt" in i for i in plot["inputs_expanded"])
+    assert "Rscript scripts/plot_homer_annotatepeaks.r -i " in plot["command"]
+    assert "-p macs3_annotatePeaks -o \"$SCRATCH\"" in plot["command"]
+
+    # --- single antibody, broad + multiple_groups -> deseq2_qc
+    pb = _plan(["--arg", "multiple_groups=true"])
+    H.assert_runs(pb, "consensus::homer_annotate_consensus",
+                  "consensus::annotate_boolean_peaks",
+                  "consensus::subread_featurecounts",
+                  "consensus::deseq2_qc")
+    H.assert_skips(pb, "consensus::homer_annotate_consensus_narrow",
+                   "consensus::annotate_boolean_peaks_narrow",
+                   "consensus::subread_featurecounts_narrow",
+                   "consensus::deseq2_qc_narrow",
+                   "consensus::homer_annotate_consensus_multi_H3K4me3",
+                   "consensus::annotate_boolean_peaks_multi_H3K4me3",
+                   "consensus::subread_featurecounts_multi_H3K4me3",
+                   "consensus::deseq2_qc_multi_H3K4me3")
+    bbase = "results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3/H3K4me3.consensus_peaks"
+    bout = "results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3/deseq2/H3K4me3.consensus_peaks"
+    hb = H.run_rule(pb, "consensus::homer_annotate_consensus")
+    assert hb["inputs_expanded"] == [bbase + ".bed", "test/fixtures/references/genome.fa",
+                                     "test/fixtures/references/genome.gtf"]
+    assert hb["outputs_expanded"] == [bbase + ".annotatePeaks.txt"]
+    bb = H.run_rule(pb, "consensus::annotate_boolean_peaks")
+    assert bb["inputs_expanded"] == [bbase + ".boolean.txt", bbase + ".annotatePeaks.txt"]
+    assert bb["outputs_expanded"] == [bbase + ".boolean.annotatePeaks.txt"]
+    assert 'sort -k1,1 -k2,2n' in bb["command"] and 'print $0 | "sort' not in bb["command"]
+    fcb = H.run_rule(pb, "consensus::subread_featurecounts")
+    assert fcb["inputs_expanded"] == [
+        bbase + ".saf",
+        "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+        "results/bwa/merged_library/S1_REP2.mLb.clN.sorted.bam",
+    ]
+    assert fcb["outputs_expanded"] == [bbase + ".featureCounts.txt", bbase + ".featureCounts.txt.summary"]
+    db = H.run_rule(pb, "consensus::deseq2_qc")
+    assert db["inputs_expanded"] == [
+        bbase + ".featureCounts.txt",
+        "assets/multiqc/deseq2_pca_header.txt",
+        "assets/multiqc/deseq2_clustering_header.txt",
+    ]
+    assert db["outputs_expanded"] == [
+        bout + ".pca.vals.txt", bout + ".sample.dists.txt",
+        bout + ".pca.vals_mqc.tsv", bout + ".sample.dists_mqc.tsv",
+        bout + ".plots.pdf", bout + ".dds.RData",
+    ]
+    assert f"Rscript scripts/deseq2_qc.r --count_file {bbase}.featureCounts.txt" in db["command"]
+    assert "'s/deseq2_pca/deseq2_pca_1/g'" in db["command"] and "sed -i" not in db["command"]
+
+    # --- multi antibody broad: all four per-antibody rules for both antibodies
+    pm = _plan(["--profile", "multi_antibody"])
+    H.assert_skips(pm, "consensus::homer_annotate_consensus",
+                   "consensus::annotate_boolean_peaks",
+                   "consensus::subread_featurecounts",
+                   "consensus::deseq2_qc",
+                   "consensus::homer_annotate_consensus_narrow_multi_H3K4me3",
+                   "consensus::annotate_boolean_peaks_narrow_multi_H3K4me3",
+                   "consensus::subread_featurecounts_narrow_multi_H3K4me3",
+                   "consensus::deseq2_qc_narrow_multi_H3K4me3")
+    multi_runs = [
+        "homer_annotate_consensus_multi", "annotate_boolean_peaks_multi",
+        "subread_featurecounts_multi", "deseq2_qc_multi",
+    ]
+    multi_ids = set()
+    for ab, sample_prefix in (("H3K4me3", "S1"), ("H3K27ac", "S2")):
+        for stem in multi_runs:
+            rname = f"consensus::{stem}_{ab}"
+            H.assert_runs(pm, rname)
+        mbase = f"results/bwa/merged_library/macs3/broad_peak/consensus/{ab}/{ab}.consensus_peaks"
+        mout = f"results/bwa/merged_library/macs3/broad_peak/consensus/{ab}/deseq2/{ab}.consensus_peaks"
+        h = H.run_rule(pm, f"consensus::homer_annotate_consensus_multi_{ab}")
+        assert h["inputs_expanded"][0] == mbase + ".bed", h["inputs_expanded"]
+        assert h["inputs_expanded"].count(mbase + ".bed") == 2, h["inputs_expanded"]
+        assert h["inputs_expanded"][-2:] == ["test/fixtures/references/genome.fa",
+                                             "test/fixtures/references/genome.gtf"]
+        assert h["outputs_expanded"] == [mbase + ".annotatePeaks.txt"]
+        assert f"annotatePeaks.pl {mbase}.bed " in h["command"]
+        b = H.run_rule(pm, f"consensus::annotate_boolean_peaks_multi_{ab}")
+        assert b["inputs_expanded"] == [mbase + ".boolean.txt", mbase + ".annotatePeaks.txt"]
+        assert b["outputs_expanded"] == [mbase + ".boolean.annotatePeaks.txt"]
+        assert f"wc -l < {mbase}.boolean.txt" in b["command"]
+        assert 'sort -k1,1 -k2,2n' in b["command"] and 'print $0 | "sort' not in b["command"]
+        fc = H.run_rule(pm, f"consensus::subread_featurecounts_multi_{ab}")
+        expected_bams = [
+            f"results/bwa/merged_library/{sample_prefix}_REP1.mLb.clN.sorted.bam",
+            f"results/bwa/merged_library/{sample_prefix}_REP2.mLb.clN.sorted.bam",
+        ]
+        assert fc["inputs_expanded"] == expected_bams + [mbase + ".saf"], fc["inputs_expanded"]
+        assert fc["outputs_expanded"] == [mbase + ".featureCounts.txt", mbase + ".featureCounts.txt.summary"]
+        assert f"-a {mbase}.saf" in fc["command"]
+        # group BAMs of the other antibody must never leak into this group
+        other = "S2" if sample_prefix == "S1" else "S1"
+        assert f"{other}_REP" not in fc["command"]
+        d = H.run_rule(pm, f"consensus::deseq2_qc_multi_{ab}")
+        assert d["inputs_expanded"][0] == mbase + ".featureCounts.txt"
+        assert d["inputs_expanded"].count(mbase + ".featureCounts.txt") == 2, d["inputs_expanded"]
+        assert d["outputs_expanded"] == [
+            mout + ".pca.vals.txt", mout + ".sample.dists.txt",
+            mout + ".pca.vals_mqc.tsv", mout + ".sample.dists_mqc.tsv",
+            mout + ".plots.pdf", mout + ".dds.RData",
+        ]
+        assert f"Rscript scripts/deseq2_qc.r --count_file {mbase}.featureCounts.txt" in d["command"]
+        assert f"--outprefix {ab}.consensus_peaks" in d["command"]
+        assert f"'s/deseq2_pca/deseq2_pca_{ab}/g'" in d["command"]
+        assert f"'s/deseq2_clustering/deseq2_clustering_{ab}/g'" in d["command"]
+        assert f"'s/DESeq2 /{ab} DESeq2 /g'" in d["command"]
+        assert "sed -i" not in d["command"]
+        multi_ids.add(f"deseq2_pca_{ab}")
+    assert len(multi_ids) == 2
+
+    # --- multi antibody narrow: all four per-antibody rules + 4-annotation plot
+    pnm = _plan(["--profile", "multi_antibody", "--arg", "narrow_peak=true"])
+    H.assert_skips(pnm, "consensus::homer_annotate_consensus_multi_H3K4me3",
+                   "consensus::annotate_boolean_peaks_multi_H3K4me3",
+                   "consensus::subread_featurecounts_multi_H3K4me3",
+                   "consensus::deseq2_qc_multi_H3K4me3",
+                   "consensus::homer_annotate_consensus_narrow",
+                   "consensus::annotate_boolean_peaks_narrow",
+                   "consensus::subread_featurecounts_narrow",
+                   "consensus::deseq2_qc_narrow")
+    plot4 = H.run_rule(pnm, "peaks::plot_homer_annotatepeaks_narrow")
+    assert plot4["status"] == "run"
+    for pair in ("S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"):
+        assert any(f"narrow_peak/{pair}_peaks.annotatePeaks.txt" in i for i in plot4["inputs_expanded"]), pair
+    for ab, sample_prefix in (("H3K4me3", "S1"), ("H3K27ac", "S2")):
+        nbase = f"results/bwa/merged_library/macs3/narrow_peak/consensus/{ab}/{ab}.consensus_peaks"
+        nout = f"results/bwa/merged_library/macs3/narrow_peak/consensus/{ab}/deseq2/{ab}.consensus_peaks"
+        for stem in multi_runs:
+            assert_not_run(pnm, f"consensus::{stem}_{ab}")
+        # narrow variants are distinct rule names (homer/boolean/fc/deseq2 _narrow_multi)
+        for stem in ("homer_annotate_consensus_narrow_multi",
+                     "annotate_boolean_peaks_narrow_multi",
+                     "subread_featurecounts_narrow_multi",
+                     "deseq2_qc_narrow_multi"):
+            rname = f"consensus::{stem}_{ab}"
+            H.assert_runs(pnm, rname)
+            r = H.run_rule(pnm, rname)
+            assert any(nbase in i for i in r["inputs_expanded"]), (rname, r["inputs_expanded"])
+            assert all(f"{ab}.consensus_peaks" in o for o in r["outputs_expanded"]), (rname, r["outputs_expanded"])
+        h = H.run_rule(pnm, f"consensus::homer_annotate_consensus_narrow_multi_{ab}")
+        assert h["outputs_expanded"] == [nbase + ".annotatePeaks.txt"]
+        b = H.run_rule(pnm, f"consensus::annotate_boolean_peaks_narrow_multi_{ab}")
+        assert b["inputs_expanded"] == [nbase + ".boolean.txt", nbase + ".annotatePeaks.txt"]
+        assert 'sort -k1,1 -k2,2n' in b["command"] and 'print $0 | "sort' not in b["command"]
+        fc = H.run_rule(pnm, f"consensus::subread_featurecounts_narrow_multi_{ab}")
+        expected_bams = [
+            f"results/bwa/merged_library/{sample_prefix}_REP1.mLb.clN.sorted.bam",
+            f"results/bwa/merged_library/{sample_prefix}_REP2.mLb.clN.sorted.bam",
+        ]
+        assert fc["inputs_expanded"] == expected_bams + [nbase + ".saf"], fc["inputs_expanded"]
+        assert fc["outputs_expanded"] == [nbase + ".featureCounts.txt", nbase + ".featureCounts.txt.summary"]
+        d = H.run_rule(pnm, f"consensus::deseq2_qc_narrow_multi_{ab}")
+        assert d["outputs_expanded"] == [
+            nout + ".pca.vals.txt", nout + ".sample.dists.txt",
+            nout + ".pca.vals_mqc.tsv", nout + ".sample.dists_mqc.tsv",
+            nout + ".plots.pdf", nout + ".dds.RData",
+        ]
+        assert f"--outprefix {ab}.consensus_peaks" in d["command"]
+        assert f"'s/deseq2_pca/deseq2_pca_{ab}/g'" in d["command"]
+        assert "sed -i" not in d["command"]
+
+    # --- gated reference gtf2bed renders the configured GTF input and guards
+    pg = _plan(["--arg", "make_gene_bed=true",
+                "--arg", "gtf=test/fixtures/references/genome.gtf"])
+    g = H.run_rule(pg, "reference::gtf2bed")
+    assert g["inputs_expanded"] == ["test/fixtures/references/genome.gtf"]
+    assert g["outputs_expanded"] == ["results/genome/gene.bed"]
+    assert "perl scripts/gtf2bed test/fixtures/references/genome.gtf" in g["command"]
+    assert '[ -s "$SCRATCH/gene.bed" ]' in g["command"] and "rm -f results/genome/gene.bed" in g["command"]
+
 @test
 def deseq2_gate_plan():
     p = _plan(["--arg", "multiple_groups=true"])
@@ -337,6 +575,8 @@ def static_contracts():
         if mod.name.startswith("._"):
             continue
         text = mod.read_text(encoding="utf-8")
+        assert "sed -i" not in text, f"{mod.name} uses non-portable sed -i"
+        assert 'print $0 | "sort' not in text, f"{mod.name} hides sort failures inside awk"
         rule_count += len(re.findall(r"^\[\[rules\]\]$", text, re.M))
         for env_rel in re.findall(r'^conda\s*=\s*"([^"]+)"', text, re.M):
             assert (H.ROOT / env_rel).exists(), (mod.name, env_rel)

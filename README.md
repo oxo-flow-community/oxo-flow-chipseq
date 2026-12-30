@@ -840,7 +840,16 @@ Runs `validate`, `lint`, the dry-run plan matrix (default broad/single-antibody,
 multi-library, narrow, multiple groups, multi-antibody profile, skip flags and
 aligners) and deterministic stub-shell tests covering per-library read
 provenance, strict/fail-closed validation, stale-output cleanup, failure
-injection and rerun behavior. The IGV layout tests resolve every XML resource
+injection and rerun behavior. Branch-complete stub-shell tests execute the
+narrow and multi-antibody consensus chains (`homer_annotate_consensus*`,
+`annotate_boolean_peaks*`, `subread_featurecounts*`, `deseq2_qc*`),
+`peaks::plot_homer_annotatepeaks_narrow`, and `reference::gtf2bed` (real Perl
+on a deterministic GTF); they assert exact BED/table rows, featureCounts
+counts and DESeq2 PCA/sample-distance tables, MultiQC header ids/anchors,
+failing-`sort` and non-portable-`sed -i` guards, failure injection,
+stale-output cleanup and mutation sensitivity. These are deterministic
+stub-executed branch checks (tools replaced at the boundary), not live
+cluster tool runs. The IGV layout tests resolve every XML resource
 path relative to its published session file and require each referenced file
 to exist for broad, narrow, report and multi-antibody sessions. Other checks
 cover STAR `ext.args` and `--outSAMattrRGline` argv, the two-stage
@@ -875,7 +884,7 @@ third-party dependencies) and are AST-checked for Python 3.8 grammar.
 
 The suite needs `oxo-flow`, `bash`, `python3` (>= 3.8; the checker uses
 stdlib `tomllib` on >= 3.11 and the vendored `scripts/_tomllib` fallback on
-older versions) and `Rscript`/`R CMD INSTALL`
+older versions), `perl`, and `Rscript`/`R CMD INSTALL`
 (CI installs `r-base-core`); it runs in temporary directories and does not
 delete pre-existing `results/`. CI pins oxo-flow v0.38.0 with SHA-256
 verification.
