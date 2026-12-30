@@ -588,6 +588,567 @@ def workflow_summary_shell_runs():
         text = out.read_text(encoding="utf-8")
         assert "chipseq" in text.lower() or "workflow" in text.lower()
 
+
+@test
+def gtf2bed_executed_exact_bed_failure_stale_and_mutation():
+    gtf_text = (
+        'chr1\ttest\ttranscript\t201\t900\t.\t+\t.\tgene_id "g1"; transcript_id "txA";\n'
+        'chr1\ttest\texon\t201\t400\t.\t+\t.\tgene_id "g1"; transcript_id "txA";\n'
+        'chr1\ttest\texon\t601\t900\t.\t+\t.\tgene_id "g1"; transcript_id "txA";\n'
+        'chr1\ttest\tstart_codon\t201\t203\t.\t+\t.\tgene_id "g1"; transcript_id "txA";\n'
+        'chr1\ttest\tstop_codon\t898\t900\t.\t+\t.\tgene_id "g1"; transcript_id "txA";\n'
+        'chr2\ttest\ttranscript\t101\t700\t.\t-\t.\tgene_id "g2"; transcript_id "txB";\n'
+        'chr2\ttest\texon\t101\t700\t.\t-\t.\tgene_id "g2"; transcript_id "txB";\n'
+        'chr2\ttest\tstart_codon\t698\t700\t.\t-\t.\tgene_id "g2"; transcript_id "txB";\n'
+        'chr2\ttest\tstop_codon\t101\t103\t.\t-\t.\tgene_id "g2"; transcript_id "txB";\n'
+    )
+    expected = (
+        "chr1\t200\t900\ttxA\t0\t+\t200\t900\t0\t2\t200,300,\t0,400,\n"
+        "chr2\t100\t700\ttxB\t0\t-\t100\t700\t0\t1\t600,\t0,\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="chip-gtf2bed-") as tmp:
+        ws, bin_dir, env = _setup(tmp)
+        gtf = Path(tmp) / "tiny.gtf"
+        gtf.write_text(gtf_text)
+        out_rel = "results/genome/gene.bed"
+        out = ws / out_rel
+        plan, _ = H.plan_dry_run(["--arg", "make_gene_bed=true", "--arg", f"gtf={gtf}"])
+        rule = H.run_rule(plan, "reference::gtf2bed")
+        assert rule["status"] == "run", rule
+        cmd = rule["command"]
+        assert "perl scripts/gtf2bed" in cmd and str(gtf) in cmd
+        assert rule["outputs_expanded"] == [out_rel]
+        # fresh run: real Perl produces exact BED coordinates/strand/thick/exons
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert out.read_text() == expected, repr(out.read_text())
+        # rerun over an existing stale output replaces it cleanly
+        _write(out, "STALE\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert out.read_text() == expected
+        # empty GTF: Perl exits 0 with an empty file; the shell guard must fail
+        # closed and the pre-run rm must remove any stale declared output
+        empty_gtf = Path(tmp) / "empty.gtf"
+        empty_gtf.write_text("# comment only\n")
+        empty_cmd = cmd.replace(str(gtf), str(empty_gtf))
+        assert empty_cmd != cmd
+        _write(out, "STALE\n")
+        proc = H.run_shell(empty_cmd, ws, env)
+        assert proc.returncode != 0, "empty GTF produced a green (empty) BED"
+        assert "produced an empty gene BED" in proc.stderr, proc.stderr
+        assert not out.exists(), "stale gene.bed survived failed empty-GTF run"
+        # malformed GTF: Perl itself must exit nonzero and leave no output
+        bad_gtf = Path(tmp) / "bad.gtf"
+        bad_gtf.write_text('chr1\ttest\texon\t\t100\t.\t+\t.\tgene_id "g"; transcript_id "t";\n')
+        bad_cmd = cmd.replace(str(gtf), str(bad_gtf))
+        _write(out, "STALE\n")
+        proc = H.run_shell(bad_cmd, ws, env)
+        assert proc.returncode != 0, "malformed GTF was accepted"
+        assert not out.exists(), "stale gene.bed survived failed malformed-GTF run"
+        # mutation: removing the empty-output guard turns empty GTF into fake green
+        guard = ('[ -s "$SCRATCH/gene.bed" ] || { echo "[chipseq] gtf2bed produced an empty gene BED" '
+                 '>&2; exit 1; }')
+        assert guard in cmd
+        mutated_guard = cmd.replace(guard + "\n", "").replace(str(gtf), str(empty_gtf))
+        assert mutated_guard != cmd
+        H.run_shell(mutated_guard, ws, env, expect_rc=0)
+        assert out.exists() and out.read_text() == "", "guard removal did not expose fake-green"
+        out.unlink()
+        # mutation: removing the pre-run rm lets a stale output survive failure
+        mutated_rm = "\n".join(ln for ln in cmd.splitlines() if not ln.startswith("rm -f results/genome/gene.bed"))
+        assert mutated_rm != cmd
+        _write(out, "STALE\n")
+        proc = H.run_shell(mutated_rm.replace(str(gtf), str(empty_gtf)), ws, env)
+        assert proc.returncode != 0
+        assert out.exists() and out.read_text() == "STALE\n"
+
+
+@test
+def plot_homer_annotatepeaks_narrow_shell_and_failure():
+    with tempfile.TemporaryDirectory(prefix="chip-homer-plot-") as tmp:
+        ws, bin_dir, env = _setup(tmp)
+        plan, _ = H.plan_dry_run(["--arg", "narrow_peak=true"])
+        rule = H.run_rule(plan, "peaks::plot_homer_annotatepeaks_narrow")
+        assert rule["status"] == "run", rule
+        cmd = rule["command"]
+        outs = [
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
+        ]
+        assert rule["outputs_expanded"] == outs
+        annos = [
+            "results/bwa/merged_library/macs3/narrow_peak/S1_REP1_peaks.annotatePeaks.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/S1_REP2_peaks.annotatePeaks.txt",
+        ]
+        assert any(a in i for a in annos for i in rule["inputs_expanded"])
+        for anno in rule["inputs_expanded"]:
+            if anno.endswith("annotatePeaks.txt"):
+                _write(ws / anno, "PeakID\tChr\tStart\tEnd\tAnnotation\nP1\tchr1\t1\t10\tpromoter\n")
+        _write(ws / annos[0], "PeakID\tChr\tStart\tEnd\tAnnotation\n"
+                              "P1\tchr1\t1\t10\tpromoter\nP2\tchr1\t20\t30\tintron\nP3\tchr2\t5\t9\tintergenic\n")
+        _write(ws / annos[1], "PeakID\tChr\tStart\tEnd\tAnnotation\n"
+                              "P4\tchr1\t100\t110\tpromoter\nP5\tchr2\t200\t210\tintron\n")
+        # stale declared outputs must be overwritten on rerun
+        for rel in outs:
+            _write(ws / rel, "STALE\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        for rel in outs:
+            assert (ws / rel).stat().st_size > 0
+        summary = _read(ws / outs[0])
+        lines = summary.splitlines()
+        assert lines[0] == "sample\tannotated", summary
+        assert len(lines) == 3, summary
+        assert lines[1].endswith("S1_REP1\t3"), summary
+        assert lines[2].endswith("S1_REP2\t2"), summary
+        assert _read(ws / outs[1]) == "%PDF-stub\n"
+        mqc = _read(ws / outs[2])
+        header = _read(H.ROOT / "assets/multiqc/peak_annotation_header.txt")
+        assert mqc == header + summary, repr(mqc[:200])
+        assert "STALE" not in mqc
+        # tool failure and silent missing output are both rejected, stale cleared
+        for env_var in ("STUB_RSCRIPT_FAIL", "STUB_RSCRIPT_NOOUT"):
+            for rel in outs:
+                _write(ws / rel, "STALE\n")
+            proc = H.run_shell(cmd, ws, _me(env, {env_var: "1"}))
+            assert proc.returncode != 0, f"{env_var} was accepted"
+            for rel in outs:
+                assert not (ws / rel).exists(), f"{env_var} left stale {rel}"
+        # mutation: removing the pre-run rm lets stale outputs survive a failure
+        mutated = "\n".join(ln for ln in cmd.splitlines() if not ln.startswith("rm -f results/bwa/merged_library/macs3/narrow_peak/qc/"))
+        assert mutated != cmd
+        for rel in outs:
+            _write(ws / rel, "STALE\n")
+        proc = H.run_shell(mutated, ws, _me(env, {"STUB_RSCRIPT_FAIL": "1"}))
+        assert proc.returncode != 0
+        assert all((ws / rel).exists() and _read(ws / rel) == "STALE\n" for rel in outs)
+
+
+@test
+def consensus_homer_annotate_shells_all_branches():
+    plan_cache = {}
+
+    def get_plan(args_key):
+        if args_key not in plan_cache:
+            plan_cache[args_key] = H.plan_dry_run(list(args_key))[0]
+        return plan_cache[args_key]
+
+    cases = [
+        ((), "consensus::homer_annotate_consensus", "broad_peak", "H3K4me3"),
+        (("--arg", "narrow_peak=true"), "consensus::homer_annotate_consensus_narrow", "narrow_peak", "H3K4me3"),
+        (("--profile", "multi_antibody"), "consensus::homer_annotate_consensus_multi_H3K4me3", "broad_peak", "H3K4me3"),
+        (("--profile", "multi_antibody"), "consensus::homer_annotate_consensus_multi_H3K27ac", "broad_peak", "H3K27ac"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::homer_annotate_consensus_narrow_multi_H3K4me3", "narrow_peak", "H3K4me3"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::homer_annotate_consensus_narrow_multi_H3K27ac", "narrow_peak", "H3K27ac"),
+    ]
+    first_cmd = None
+    first_out = None
+    for args_key, rname, mode_dir, ab in cases:
+        plan = get_plan(args_key)
+        rule = H.run_rule(plan, rname)
+        assert rule["status"] == "run", (rname, rule["status"], rule.get("reason"))
+        cmd = rule["command"]
+        in_rel = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/{ab}.consensus_peaks.bed"
+        out_rel = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/{ab}.consensus_peaks.annotatePeaks.txt"
+        assert in_rel in rule["inputs_expanded"], rule["inputs_expanded"]
+        assert rule["outputs_expanded"] == [out_rel]
+        assert f"annotatePeaks.pl {in_rel} " in cmd, cmd
+        # unique bed per case proves the rendered input path is actually read
+        bed = f"chr1\t{100 if ab == 'H3K4me3' else 500}\t{200 if ab == 'H3K4me3' else 600}\tpeak_{ab}\n"
+        expected = "PeakID\tChr\tStart\tEnd\tStrand\tAnnotation\n" + \
+            "\t".join(bed.rstrip("\n").split("\t")[:4] + [".", "stub"]) + "\n"
+        with tempfile.TemporaryDirectory(prefix="chip-homer-cons-") as tmp:
+            ws, bin_dir, env = _setup(tmp)
+            _write(ws / in_rel, bed)
+            _write(ws / out_rel, "STALE\n")
+            H.run_shell(cmd, ws, env, expect_rc=0)
+            assert _read(ws / out_rel) == expected, (rname, repr(_read(ws / out_rel)), repr(expected))
+            assert "STALE" not in _read(ws / out_rel)
+            for env_var in ("STUB_ANNOTATEPEAKS_PL_FAIL", "STUB_ANNOTATEPEAKS_PL_NOOUT"):
+                _write(ws / out_rel, "STALE\n")
+                proc = H.run_shell(cmd, ws, _me(env, {env_var: "1"}))
+                assert proc.returncode != 0, f"{rname} accepted {env_var}"
+                assert not (ws / out_rel).exists(), f"{rname} left stale output after {env_var}"
+            if first_cmd is None:
+                first_cmd, first_out = cmd, out_rel
+                # mutation: removing rm lets stale output survive failure
+                mutated = "\n".join(ln for ln in cmd.splitlines() if not ln.startswith("rm -f " + out_rel))
+                assert mutated != cmd
+                _write(ws / out_rel, "STALE\n")
+                proc = H.run_shell(mutated, ws, _me(env, {"STUB_ANNOTATEPEAKS_PL_FAIL": "1"}))
+                assert proc.returncode != 0
+                assert _read(ws / out_rel) == "STALE\n"
+    assert first_cmd is not None
+
+
+@test
+def annotate_boolean_peaks_shells_exact_rows_sort_failure_and_mutation():
+    plan_cache = {}
+
+    def get_plan(args_key):
+        if args_key not in plan_cache:
+            plan_cache[args_key] = H.plan_dry_run(list(args_key))[0]
+        return plan_cache[args_key]
+
+    bool_header = "chr\tstart\tend\tinterval_id\tnum_peaks\tnum_samples\tSAA.bool\tSBB.bool\n"
+    bool_rows = [
+        "chr1\t100\t150\tInterval_1\t1\t1\tTRUE\tFALSE\n",
+        "chr1\t200\t300\tInterval_2\t2\t2\tTRUE\tTRUE\n",
+        "chr2\t500\t600\tInterval_3\t1\t1\tFALSE\tTRUE\n",
+    ]
+    annotate_header = ("PeakID\tChr\tStart\tEnd\tStrand\tPeak Score\tFocus Ratio\tAnnotation\t"
+                       "Detailed Annotation\tDistance to TSS\tNearest PromoterID\n")
+    annotate_rows = [
+        "Peak3\tchr2\t500\t600\t.\t10\t0.50\tIntron (a/b)\tintron\t120\tgeneB\n",
+        "Peak1\tchr1\t200\t300\t.\t20\t0.60\tPromoter (<=1kb)\tpromoter\t-50\tgeneA\n",
+        "Peak2\tchr1\t100\t150\t.\t30\t0.70\tIntergenic\tintergenic\t1000\tgeneC\n",
+    ]
+    annot_sorted_tail = [
+        "0.70\tIntergenic\tintergenic\t1000\tgeneC\n",
+        "0.60\tPromoter (<=1kb)\tpromoter\t-50\tgeneA\n",
+        "0.50\tIntron (a/b)\tintron\t120\tgeneB\n",
+    ]
+    expected = (
+        "chr\tstart\tend\tinterval_id\tnum_peaks\tnum_samples\tSAA.bool\tSBB.bool\t"
+        "Focus Ratio\tAnnotation\tDetailed Annotation\tDistance to TSS\tNearest PromoterID\n"
+        + bool_rows[0].rstrip("\n") + "\t" + annot_sorted_tail[0]
+        + bool_rows[1].rstrip("\n") + "\t" + annot_sorted_tail[1]
+        + bool_rows[2].rstrip("\n") + "\t" + annot_sorted_tail[2]
+    )
+    bool_text = bool_header + "".join(bool_rows)
+    annot_text = annotate_header + "".join(annotate_rows)
+    cases = [
+        ((), "consensus::annotate_boolean_peaks", "broad_peak", "H3K4me3"),
+        (("--arg", "narrow_peak=true"), "consensus::annotate_boolean_peaks_narrow", "narrow_peak", "H3K4me3"),
+        (("--profile", "multi_antibody"), "consensus::annotate_boolean_peaks_multi_H3K4me3", "broad_peak", "H3K4me3"),
+        (("--profile", "multi_antibody"), "consensus::annotate_boolean_peaks_multi_H3K27ac", "broad_peak", "H3K27ac"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::annotate_boolean_peaks_narrow_multi_H3K4me3", "narrow_peak", "H3K4me3"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::annotate_boolean_peaks_narrow_multi_H3K27ac", "narrow_peak", "H3K27ac"),
+    ]
+    for args_key, rname, mode_dir, ab in cases:
+        plan = get_plan(args_key)
+        rule = H.run_rule(plan, rname)
+        assert rule["status"] == "run", (rname, rule["status"], rule.get("reason"))
+        cmd = rule["command"]
+        base = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/{ab}.consensus_peaks"
+        bool_rel, ann_rel, out_rel = base + ".boolean.txt", base + ".annotatePeaks.txt", base + ".boolean.annotatePeaks.txt"
+        assert rule["inputs_expanded"] == [bool_rel, ann_rel], rule["inputs_expanded"]
+        assert rule["outputs_expanded"] == [out_rel]
+        assert 'print $0 | "sort' not in cmd, "awk-internal sort pipe masks sort failures"
+        assert 'sort -k1,1 -k2,2n' in cmd and 'wc -l < "$SCRATCH/sorted.txt"' in cmd
+        with tempfile.TemporaryDirectory(prefix="chip-bool-") as tmp:
+            ws, bin_dir, env = _setup(tmp)
+            _write(ws / bool_rel, bool_text)
+            _write(ws / ann_rel, annot_text)
+            _write(ws / out_rel, "STALE\n")
+            H.run_shell(cmd, ws, env, expect_rc=0)
+            assert _read(ws / out_rel) == expected, (rname, repr(_read(ws / out_rel)), repr(expected))
+            assert "STALE" not in _read(ws / out_rel)
+            # missing annotation file fails closed and clears stale output
+            (ws / ann_rel).unlink()
+            _write(ws / out_rel, "STALE\n")
+            proc = H.run_shell(cmd, ws, env)
+            assert proc.returncode != 0, f"{rname} accepted missing annotatePeaks input"
+            assert not (ws / out_rel).exists()
+            _write(ws / ann_rel, annot_text)
+            # row mismatch: boolean has 3 data rows, annotate only 2 -> fail closed
+            _write(ws / ann_rel, annotate_header + annotate_rows[0] + annotate_rows[1])
+            _write(ws / out_rel, "STALE\n")
+            proc = H.run_shell(cmd, ws, env)
+            assert proc.returncode != 0, f"{rname} accepted row count mismatch"
+            assert "row count mismatch" in proc.stderr, proc.stderr
+            assert not (ws / out_rel).exists()
+            _write(ws / ann_rel, annot_text)
+            # failing sort must propagate nonzero under pipefail and leave no output
+            failbin = Path(tmp) / "failsort"
+            failbin.mkdir()
+            sort_shim = failbin / "sort"
+            sort_shim.write_text("#!/bin/sh\nexit 1\n")
+            sort_shim.chmod(0o755)
+            env_fail = _me(env, {"PATH": f"{failbin}:{env['PATH']}"})
+            _write(ws / out_rel, "STALE\n")
+            proc = H.run_shell(cmd, ws, env_fail)
+            assert proc.returncode != 0, f"{rname} masked a failing sort (fake green)"
+            assert not (ws / out_rel).exists(), f"{rname} left output after failing sort"
+            if rname == "consensus::annotate_boolean_peaks":
+                # mutation: restore the historic awk-internal sort; with a failing
+                # sort shim the shell returns 0 and writes a truncated table.
+                lines = cmd.splitlines()
+                start = next(i for i, ln in enumerate(lines) if ln.startswith("cut -f2- " + ann_rel + " >"))
+                paste_i = next(i for i, ln in enumerate(lines) if ln.startswith("paste " + bool_rel + " "))
+                assert start < paste_i
+                old = (f"cut -f2- {ann_rel} | awk 'NR==1; NR > 1 {{print $0 | \"sort -k1,1 -k2,2n\"}}' "
+                       f"| cut -f6- > \"$SCRATCH/sorted.txt\"")
+                mutated = "\n".join(lines[:start] + [old] + lines[paste_i:]) + "\n"
+                assert mutated != cmd
+                _write(ws / out_rel, "STALE\n")
+                proc = H.run_shell(mutated, ws, env_fail)
+                assert proc.returncode == 0, "old awk sort did not reproduce the masked failure"
+                assert (ws / out_rel).exists()
+                got = _read(ws / out_rel)
+                assert got != expected, "old awk path unexpectedly produced correct sorted output"
+                got_lines = got.splitlines()
+                assert len(got_lines) == 4, got_lines
+                assert got_lines[1] == bool_rows[0].rstrip("\n") + "\t", repr(got_lines[1])
+                # mutation: removing row-count guard accepts mismatch (but still emits file)
+                guard_lines = [ln for ln in cmd.splitlines()
+                               if ln.startswith('[ "$(wc -l < "$SCRATCH/sorted.txt")" -eq ')]
+                assert len(guard_lines) == 1 and f"{rname.split('::')[-1]} row count mismatch" in guard_lines[0], guard_lines
+                mutated_guard = cmd.replace(guard_lines[0] + "\n", "")
+                assert mutated_guard != cmd
+                _write(ws / ann_rel, annotate_header + annotate_rows[0] + annotate_rows[1])
+                _write(ws / out_rel, "STALE\n")
+                H.run_shell(mutated_guard, ws, env, expect_rc=0)
+                assert (ws / out_rel).exists() and len(_read(ws / out_rel).splitlines()) == 4
+                _write(ws / ann_rel, annot_text)
+                # mutation: removing rm lets stale output survive a failing sort
+                mutated_rm = "\n".join(ln for ln in cmd.splitlines() if not ln.startswith("rm -f " + out_rel))
+                assert mutated_rm != cmd
+                _write(ws / out_rel, "STALE\n")
+                proc = H.run_shell(mutated_rm, ws, env_fail)
+                assert proc.returncode != 0
+                assert _read(ws / out_rel) == "STALE\n"
+
+
+@test
+def subread_featurecounts_shells_success_stale_failure_and_mutation():
+    plan_cache = {}
+
+    def get_plan(args_key):
+        if args_key not in plan_cache:
+            plan_cache[args_key] = H.plan_dry_run(list(args_key))[0]
+        return plan_cache[args_key]
+
+    saf_text = (
+        "GeneID\tChr\tStart\tEnd\tStrand\n"
+        "Interval_1\tchr1\t100\t200\t+\n"
+        "Interval_2\tchr2\t500\t700\t+\n"
+    )
+    bam_records = {
+        "S1_REP1": [("r1", "chr1", 120, 150), ("r2", "chr1", 160, 170),
+                    ("r3", "chr2", 550, 650), ("r4", "chr1", 1000, 1100)],
+        "S1_REP2": [("r5", "chr1", 150, 250), ("r6", "chr2", 510, 520),
+                    ("r7", "chr2", 600, 610), ("r8", "chr2", 900, 950)],
+        "S2_REP1": [("r9", "chr1", 110, 130), ("r10", "chr2", 900, 950)],
+        "S2_REP2": [("r11", "chr2", 520, 540), ("r12", "chr1", 900, 950)],
+    }
+    expected_counts = {
+        "S1": [("2", "1"), ("1", "2")],
+        "S2": [("1", "0"), ("0", "1")],
+    }
+    expected_assigned = {"S1": ("3", "3"), "S2": ("1", "1")}
+    cases = [
+        ((), "consensus::subread_featurecounts", "broad_peak", "H3K4me3", "S1"),
+        (("--arg", "narrow_peak=true"), "consensus::subread_featurecounts_narrow", "narrow_peak", "H3K4me3", "S1"),
+        (("--profile", "multi_antibody"), "consensus::subread_featurecounts_multi_H3K4me3",
+         "broad_peak", "H3K4me3", "S1"),
+        (("--profile", "multi_antibody"), "consensus::subread_featurecounts_multi_H3K27ac",
+         "broad_peak", "H3K27ac", "S2"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::subread_featurecounts_narrow_multi_H3K4me3", "narrow_peak", "H3K4me3", "S1"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::subread_featurecounts_narrow_multi_H3K27ac", "narrow_peak", "H3K27ac", "S2"),
+    ]
+    for args_key, rname, mode_dir, ab, set_key in cases:
+        plan = get_plan(args_key)
+        rule = H.run_rule(plan, rname)
+        assert rule["status"] == "run", (rname, rule["status"], rule.get("reason"))
+        cmd = rule["command"]
+        saf_rel = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/{ab}.consensus_peaks.saf"
+        out_counts = saf_rel.replace(".saf", ".featureCounts.txt")
+        out_summary = out_counts + ".summary"
+        assert rule["outputs_expanded"] == [out_counts, out_summary]
+        assert any(saf_rel in i for i in rule["inputs_expanded"])
+        assert f"-a {saf_rel}" in cmd, cmd
+        samples = [set_key + "_REP1", set_key + "_REP2"]
+        bam_names = [s + ".mLb.clN.sorted.bam" for s in samples]
+        with tempfile.TemporaryDirectory(prefix="chip-fc-") as tmp:
+            ws, bin_dir, env = _setup(tmp)
+            _write(ws / saf_rel, saf_text)
+            for sample, bam in zip(samples, bam_names):
+                lines = [f"READ\t{n}\tflag=0\tchr={c}\tstart={s}\tend={e}\n"
+                         for n, c, s, e in bam_records[sample]]
+                _write(ws / f"results/bwa/merged_library/{bam}", "".join(lines))
+            _write(ws / out_counts, "STALE\n")
+            _write(ws / out_summary, "STALE\n")
+            H.run_shell(cmd, ws, env, expect_rc=0)
+            lines = _read(ws / out_counts).splitlines()
+            assert len(lines) == 4, lines
+            assert lines[0].startswith("# Program:featureCounts"), lines[0]
+            assert lines[1].split("\t") == ["Geneid", "Chr", "Start", "End", "Strand", "Length"] + bam_names, lines[1]
+            f1 = lines[2].split("\t")
+            f2 = lines[3].split("\t")
+            assert f1[:6] == ["Interval_1", "chr1", "100", "200", "+", "101"], f1
+            assert f2[:6] == ["Interval_2", "chr2", "500", "700", "+", "201"], f2
+            assert f1[6:] == list(expected_counts[set_key][0]), f1
+            assert f2[6:] == list(expected_counts[set_key][1]), f2
+            sum_lines = _read(ws / out_summary).splitlines()
+            assert sum_lines[0] == "Status\t" + "\t".join(bam_names), sum_lines
+            assert sum_lines[1] == "Assigned\t" + "\t".join(expected_assigned[set_key]), sum_lines
+            assert "STALE" not in _read(ws / out_counts) + _read(ws / out_summary)
+            for env_var in ("STUB_FEATURECOUNTS_FAIL", "STUB_FEATURECOUNTS_NOOUT"):
+                _write(ws / out_counts, "STALE\n")
+                _write(ws / out_summary, "STALE\n")
+                proc = H.run_shell(cmd, ws, _me(env, {env_var: "1"}))
+                assert proc.returncode != 0, f"{rname} accepted {env_var}"
+                assert not (ws / out_counts).exists() and not (ws / out_summary).exists(), \
+                    f"{rname} left stale outputs after {env_var}"
+            if rname == "consensus::subread_featurecounts":
+                # mutation: removing rm lets stale outputs survive a failed rerun
+                mutated = "\n".join(
+                    ln for ln in cmd.splitlines()
+                    if not ln.startswith("rm -f " + out_counts)
+                )
+                assert mutated != cmd
+                _write(ws / out_counts, "STALE\n")
+                _write(ws / out_summary, "STALE\n")
+                proc = H.run_shell(mutated, ws, _me(env, {"STUB_FEATURECOUNTS_FAIL": "1"}))
+                assert proc.returncode != 0
+                assert _read(ws / out_counts) == "STALE\n" and _read(ws / out_summary) == "STALE\n"
+                # mutation: removing the BAM filter leaves no BAM operand; featureCounts
+                # receives no BAMs, stub writes no table, shell fails closed.
+                bad_cmd = cmd
+                for bam in bam_names:
+                    bad_cmd = bad_cmd.replace(f"results/bwa/merged_library/{bam}", "results/bwa/merged_library/NOT_A_BAM.txt")
+                assert bad_cmd != cmd
+                _write(ws / out_counts, "STALE\n")
+                _write(ws / out_summary, "STALE\n")
+                proc = H.run_shell(bad_cmd, ws, env)
+                assert proc.returncode != 0, "no-BAM invocation was accepted"
+                assert not (ws / out_counts).exists() and not (ws / out_summary).exists()
+
+
+@test
+def deseq2_qc_shells_broad_narrow_multi():
+    plan_cache = {}
+
+    def get_plan(args_key):
+        if args_key not in plan_cache:
+            plan_cache[args_key] = H.plan_dry_run(list(args_key))[0]
+        return plan_cache[args_key]
+
+    count_text = (
+        "# Program:featureCounts v2.0.1; Command:stub\n"
+        "Geneid\tChr\tStart\tEnd\tStrand\tLength\tS1_REP1.mLb.clN.sorted.bam\tS1_REP2.mLb.clN.sorted.bam\n"
+        "peak1\tchr1\t1\t10\t+\t10\t10\t14\n"
+        "peak2\tchr1\t20\t30\t+\t11\t20\t26\n"
+    )
+    expected_pca = (
+        '"sample"\t"PC1: 60% variance"\t"PC2: 30% variance"\n'
+        '"S1_REP1"\t3.00\t1.50\n'
+        '"S1_REP2"\t4.00\t3.00\n'
+    )
+    expected_dist = (
+        "sample\tS1_REP1\tS1_REP2\n"
+        "S1_REP1\t0.00\t10.00\n"
+        "S1_REP2\t10.00\t0.00\n"
+    )
+    pca_header = _read(H.ROOT / "assets/multiqc/deseq2_pca_header.txt")
+    clus_header = _read(H.ROOT / "assets/multiqc/deseq2_clustering_header.txt")
+    cases = [
+        (("--arg", "multiple_groups=true"), "consensus::deseq2_qc", "broad_peak", "H3K4me3", "1"),
+        (("--arg", "multiple_groups=true", "--arg", "narrow_peak=true"),
+         "consensus::deseq2_qc_narrow", "narrow_peak", "H3K4me3", "1"),
+        (("--profile", "multi_antibody"), "consensus::deseq2_qc_multi_H3K4me3", "broad_peak", "H3K4me3", "H3K4me3"),
+        (("--profile", "multi_antibody"), "consensus::deseq2_qc_multi_H3K27ac", "broad_peak", "H3K27ac", "H3K27ac"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::deseq2_qc_narrow_multi_H3K4me3", "narrow_peak", "H3K4me3", "H3K4me3"),
+        (("--profile", "multi_antibody", "--arg", "narrow_peak=true"),
+         "consensus::deseq2_qc_narrow_multi_H3K27ac", "narrow_peak", "H3K27ac", "H3K27ac"),
+    ]
+    seen_ids = set()
+    for args_key, rname, mode_dir, ab, id_suffix in cases:
+        plan = get_plan(args_key)
+        rule = H.run_rule(plan, rname)
+        assert rule["status"] == "run", (rname, rule["status"], rule.get("reason"))
+        cmd = rule["command"]
+        assert "sed -i" not in cmd, f"{rname} uses non-portable sed -i"
+        in_rel = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/{ab}.consensus_peaks.featureCounts.txt"
+        out_dir = f"results/bwa/merged_library/macs3/{mode_dir}/consensus/{ab}/deseq2"
+        prefix = f"{ab}.consensus_peaks"
+        outs = [
+            f"{out_dir}/{prefix}.pca.vals.txt",
+            f"{out_dir}/{prefix}.sample.dists.txt",
+            f"{out_dir}/{prefix}.pca.vals_mqc.tsv",
+            f"{out_dir}/{prefix}.sample.dists_mqc.tsv",
+            f"{out_dir}/{prefix}.plots.pdf",
+            f"{out_dir}/{prefix}.dds.RData",
+        ]
+        assert rule["outputs_expanded"] == outs, (rname, rule["outputs_expanded"])
+        assert in_rel in rule["inputs_expanded"], (rname, rule["inputs_expanded"])
+        pca_id = f"deseq2_pca_{id_suffix}"
+        clus_id = f"deseq2_clustering_{id_suffix}"
+        assert f"'s/deseq2_pca/deseq2_pca_{id_suffix}/g'" in cmd, cmd
+        assert f"'s/deseq2_clustering/deseq2_clustering_{id_suffix}/g'" in cmd, cmd
+        assert f"'s/DESeq2 /{ab} DESeq2 /g'" in cmd, cmd
+        seen_ids.add((pca_id, clus_id))
+        with tempfile.TemporaryDirectory(prefix="chip-deseq-") as tmp:
+            ws, bin_dir, env = _setup(tmp)
+            _write(ws / in_rel, count_text)
+            for rel in outs:
+                _write(ws / rel, "STALE\n")
+            H.run_shell(cmd, ws, env, expect_rc=0)
+            assert _read(ws / outs[0]) == expected_pca, (rname, repr(_read(ws / outs[0])))
+            assert _read(ws / outs[1]) == expected_dist, (rname, repr(_read(ws / outs[1])))
+            assert _read(ws / outs[4]) == "%PDF-stub\n" and _read(ws / outs[5]) == "stub\n"
+            pca_mqc = _read(ws / outs[2])
+            dist_mqc = _read(ws / outs[3])
+            assert pca_mqc.endswith(expected_pca), repr(pca_mqc[-300:])
+            assert dist_mqc.endswith(expected_dist), repr(dist_mqc[-300:])
+            assert f"id: '{pca_id}'" in pca_mqc or f'id: "{pca_id}"' in pca_mqc, pca_mqc[:600]
+            assert f"anchor: '{pca_id}'" in pca_mqc or f'anchor: "{pca_id}"' in pca_mqc, pca_mqc[:600]
+            assert f"id: '{clus_id}'" in dist_mqc or f'id: "{clus_id}"' in dist_mqc, dist_mqc[:600]
+            assert f"anchor: '{clus_id}'" in dist_mqc or f'anchor: "{clus_id}"' in dist_mqc, dist_mqc[:600]
+            assert f"{ab} DESeq2 " in pca_mqc and f"{ab} DESeq2 " in dist_mqc
+            assert "id: 'deseq2_pca'" not in pca_mqc and 'id: "deseq2_pca"' not in pca_mqc
+            assert "STALE" not in pca_mqc + dist_mqc
+            # header transformation actually derived from the real asset headers
+            expected_pca_header = pca_header.replace("deseq2_pca", pca_id).replace("DESeq2 ", f"{ab} DESeq2 ")
+            expected_clus_header = clus_header.replace("deseq2_clustering", clus_id).replace("DESeq2 ", f"{ab} DESeq2 ")
+            assert pca_mqc.startswith(expected_pca_header), (rname, pca_mqc[:400])
+            assert dist_mqc.startswith(expected_clus_header), (rname, dist_mqc[:400])
+            for env_var in ("STUB_RSCRIPT_FAIL", "STUB_RSCRIPT_NOOUT"):
+                for rel in outs:
+                    _write(ws / rel, "STALE\n")
+                proc = H.run_shell(cmd, ws, _me(env, {env_var: "1"}))
+                assert proc.returncode != 0, f"{rname} accepted {env_var}"
+                for rel in outs:
+                    assert not (ws / rel).exists(), f"{rname} left stale {rel} after {env_var}"
+            if rname == "consensus::deseq2_qc":
+                # mutation: skipping the sed id/anchor suffix breaks MultiQC uniqueness
+                lines = cmd.splitlines()
+                sed_i = next(i for i, ln in enumerate(lines) if ln.startswith("sed -e 's/deseq2_pca/"))
+                assert f"deseq2_pca_{id_suffix}" in lines[sed_i]
+                mutated = "\n".join(
+                    lines[:sed_i] + ['cat assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"'] + lines[sed_i + 1:]
+                )
+                assert mutated != cmd
+                H.run_shell(mutated, ws, env, expect_rc=0)
+                bad_mqc = _read(ws / outs[2])
+                assert "id: 'deseq2_pca'" in bad_mqc or 'id: "deseq2_pca"' in bad_mqc
+                # mutation: removing rm lets stale outputs survive failure
+                mutated_rm = "\n".join(
+                    ln for ln in cmd.splitlines()
+                    if not ln.startswith("rm -f " + outs[0])
+                )
+                assert mutated_rm != cmd
+                for rel in outs:
+                    _write(ws / rel, "STALE\n")
+                proc = H.run_shell(mutated_rm, ws, _me(env, {"STUB_RSCRIPT_FAIL": "1"}))
+                assert proc.returncode != 0
+                assert all(_read(ws / rel) == "STALE\n" for rel in outs)
+    # multi-antibody ids must be distinct per antibody (no MultiQC id collision);
+    # single-antibody broad and narrow both legitimately use the upstream "_1" suffix.
+    assert ("deseq2_pca_H3K4me3", "deseq2_clustering_H3K4me3") in seen_ids, seen_ids
+    assert ("deseq2_pca_H3K27ac", "deseq2_clustering_H3K27ac") in seen_ids, seen_ids
+    assert ("deseq2_pca_1", "deseq2_clustering_1") in seen_ids, seen_ids
+    assert len(seen_ids) == 3, seen_ids
+
+
+
 def main():
     failed = 0
     for fn in TESTS:

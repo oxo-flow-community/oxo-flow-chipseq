@@ -220,7 +220,12 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/annotate_boolean_peaks_multi.{antibody}.XXX
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]}
-cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -k1,1 -k2,2n"}' | cut -f6- > "$SCRATCH/sorted.txt"
+cut -f2- {input[1]} > "$SCRATCH/annotate.txt"
+# Split header/body and sort with an explicit pipeline so a failing
+# sort propagates through pipefail instead of being hidden inside awk.
+{ head -n 1 "$SCRATCH/annotate.txt"; tail -n +2 "$SCRATCH/annotate.txt" | sort -k1,1 -k2,2n; } | cut -f6- > "$SCRATCH/sorted.txt"
+[ -s "$SCRATCH/sorted.txt" ] || { echo "[chipseq] annotate_boolean_peaks_multi produced an empty annotation column" >&2; exit 1; }
+[ "$(wc -l < "$SCRATCH/sorted.txt")" -eq "$(wc -l < {input[0]})" ] || { echo "[chipseq] annotate_boolean_peaks_multi row count mismatch with boolean table" >&2; exit 1; }
 paste {input[0]} "$SCRATCH/sorted.txt" > "$SCRATCH/annotated.txt"
 [ -s "$SCRATCH/annotated.txt" ] || { echo "[chipseq] annotate_boolean_peaks_multi produced an empty output" >&2; exit 1; }
 mv "$SCRATCH/annotated.txt" {output[0]}
@@ -250,7 +255,12 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/annotate_boolean_peaks_narrow_multi.{antibo
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]}
-cut -f2- {input[1]} | awk 'NR==1; NR > 1 {print $0 | "sort -k1,1 -k2,2n"}' | cut -f6- > "$SCRATCH/sorted.txt"
+cut -f2- {input[1]} > "$SCRATCH/annotate.txt"
+# Split header/body and sort with an explicit pipeline so a failing
+# sort propagates through pipefail instead of being hidden inside awk.
+{ head -n 1 "$SCRATCH/annotate.txt"; tail -n +2 "$SCRATCH/annotate.txt" | sort -k1,1 -k2,2n; } | cut -f6- > "$SCRATCH/sorted.txt"
+[ -s "$SCRATCH/sorted.txt" ] || { echo "[chipseq] annotate_boolean_peaks_narrow_multi produced an empty annotation column" >&2; exit 1; }
+[ "$(wc -l < "$SCRATCH/sorted.txt")" -eq "$(wc -l < {input[0]})" ] || { echo "[chipseq] annotate_boolean_peaks_narrow_multi row count mismatch with boolean table" >&2; exit 1; }
 paste {input[0]} "$SCRATCH/sorted.txt" > "$SCRATCH/annotated.txt"
 [ -s "$SCRATCH/annotated.txt" ] || { echo "[chipseq] annotate_boolean_peaks_narrow_multi produced an empty output" >&2; exit 1; }
 mv "$SCRATCH/annotated.txt" {output[0]}
@@ -370,11 +380,9 @@ Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outpre
 # Unique MultiQC id/anchor per antibody: upstream suffixes with ${task.index}
 # (deseq2_pca_1, _2, ...); this port's group instance key is {antibody}, so the
 # same uniqueness comes from suffixing the id/anchor with the antibody value.
-sed 's/deseq2_pca/deseq2_pca_{antibody}/g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
-sed -i -e 's/DESeq2 /{antibody} DESeq2 /g' "$SCRATCH/pca_header.txt"
+sed -e 's/deseq2_pca/deseq2_pca_{antibody}/g' -e 's/DESeq2 /{antibody} DESeq2 /g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
 cat "$SCRATCH/pca_header.txt" "$SCRATCH/{antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{antibody}.consensus_peaks.pca.vals_mqc.tsv"
-sed 's/deseq2_clustering/deseq2_clustering_{antibody}/g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
-sed -i -e 's/DESeq2 /{antibody} DESeq2 /g' "$SCRATCH/clustering_header.txt"
+sed -e 's/deseq2_clustering/deseq2_clustering_{antibody}/g' -e 's/DESeq2 /{antibody} DESeq2 /g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
 cat "$SCRATCH/clustering_header.txt" "$SCRATCH/{antibody}.consensus_peaks.sample.dists.txt" > "$SCRATCH/{antibody}.consensus_peaks.sample.dists_mqc.tsv"
 for f in {antibody}.consensus_peaks.pca.vals.txt {antibody}.consensus_peaks.sample.dists.txt {antibody}.consensus_peaks.pca.vals_mqc.tsv {antibody}.consensus_peaks.sample.dists_mqc.tsv {antibody}.consensus_peaks.plots.pdf {antibody}.consensus_peaks.dds.RData; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] deseq2_qc_multi did not produce $f" >&2; exit 1; }
@@ -422,11 +430,9 @@ Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outpre
 # Unique MultiQC id/anchor per antibody: upstream suffixes with ${task.index}
 # (deseq2_pca_1, _2, ...); this port's group instance key is {antibody}, so the
 # same uniqueness comes from suffixing the id/anchor with the antibody value.
-sed 's/deseq2_pca/deseq2_pca_{antibody}/g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
-sed -i -e 's/DESeq2 /{antibody} DESeq2 /g' "$SCRATCH/pca_header.txt"
+sed -e 's/deseq2_pca/deseq2_pca_{antibody}/g' -e 's/DESeq2 /{antibody} DESeq2 /g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
 cat "$SCRATCH/pca_header.txt" "$SCRATCH/{antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{antibody}.consensus_peaks.pca.vals_mqc.tsv"
-sed 's/deseq2_clustering/deseq2_clustering_{antibody}/g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
-sed -i -e 's/DESeq2 /{antibody} DESeq2 /g' "$SCRATCH/clustering_header.txt"
+sed -e 's/deseq2_clustering/deseq2_clustering_{antibody}/g' -e 's/DESeq2 /{antibody} DESeq2 /g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
 cat "$SCRATCH/clustering_header.txt" "$SCRATCH/{antibody}.consensus_peaks.sample.dists.txt" > "$SCRATCH/{antibody}.consensus_peaks.sample.dists_mqc.tsv"
 for f in {antibody}.consensus_peaks.pca.vals.txt {antibody}.consensus_peaks.sample.dists.txt {antibody}.consensus_peaks.pca.vals_mqc.tsv {antibody}.consensus_peaks.sample.dists_mqc.tsv {antibody}.consensus_peaks.plots.pdf {antibody}.consensus_peaks.dds.RData; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] deseq2_qc_narrow_multi did not produce $f" >&2; exit 1; }

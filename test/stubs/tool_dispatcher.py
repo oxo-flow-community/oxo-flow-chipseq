@@ -450,8 +450,20 @@ if TOOL == "Rscript":
         write(outdir / "macs3_peak.plots.pdf", "%PDF-stub\n")
     elif "plot_homer_annotatepeaks.r" in joined:
         outdir = Path(opt_value("-o", "."))
-        write(outdir / "macs3_annotatePeaks.summary.txt", "sample\tannotated\n")
-        write(outdir / "macs3_annotatePeaks.plots.pdf", "%PDF-stub\n")
+        pref = opt_value("-p", "macs3_annotatePeaks")
+        samples = [s for s in opt_value("-s", "").split(",") if s]
+        files = [f for f in opt_value("-i", "").split(",") if f]
+        summary = ["sample\tannotated"]
+        for idx, sample in enumerate(samples):
+            inp = files[idx] if idx < len(files) else ""
+            n = 0
+            if inp and Path(inp).exists():
+                data = [ln for ln in read_text(inp).splitlines() if ln.strip()]
+                # Drop the annotation header row; count annotated peaks.
+                n = max(0, len(data) - 1)
+            summary.append(f"{sample}\t{n}")
+        write(outdir / f"{pref}.summary.txt", "\n".join(summary) + "\n")
+        write(outdir / f"{pref}.plots.pdf", "%PDF-stub\n")
     elif "plot_peak_intersect.r" in joined:
         out = opt_value("-o", "plot.pdf")
         write(out, "%PDF-stub\n")
@@ -464,10 +476,45 @@ if TOOL == "Rscript":
         outdir = opt_value("--outdir", None)
         if outdir:
             pref = opt_value("--outprefix", "out")
-            Path(outdir).mkdir(parents=True, exist_ok=True)
-            for suf in (".pca.vals.txt", ".sample.dists.txt", ".pca.vals_mqc.tsv",
-                        ".sample.dists_mqc.tsv", ".plots.pdf", ".dds.RData"):
-                write(Path(outdir) / f"{pref}{suf}", "stub\n")
+            outdir_p = Path(outdir)
+            outdir_p.mkdir(parents=True, exist_ok=True)
+            count_file = opt_value("--count_file", "")
+            count_col = int(opt_value("--count_col", "2"))
+            sample_suffix = opt_value("--sample_suffix", "")
+            samples, rows = [], []
+            if count_file and Path(count_file).exists():
+                lines = [ln for ln in read_text(count_file).splitlines() if ln.strip()]
+                if lines and lines[0].startswith("#"):
+                    lines = lines[1:]
+                if lines:
+                    header = lines[0].split("\t")
+                    samples = [
+                        s[:-len(sample_suffix)]
+                        if sample_suffix and s.endswith(sample_suffix) else s
+                        for s in header[count_col - 1:]
+                    ]
+                    for ln in lines[1:]:
+                        fields = ln.split("\t")
+                        try:
+                            rows.append([float(x) for x in fields[count_col - 1:]])
+                        except ValueError:
+                            continue
+            if not samples:
+                samples = ["S1"]
+            col_sums = [
+                sum(r[j] for r in rows if j < len(r)) for j in range(len(samples))
+            ]
+            pca = ['"sample"\t"PC1: 60% variance"\t"PC2: 30% variance"']
+            for j, sample in enumerate(samples):
+                pca.append('"%s"\t%.2f\t%.2f' % (sample, col_sums[j] / 10.0, (j + 1) * 1.5))
+            write(outdir_p / f"{pref}.pca.vals.txt", "\n".join(pca) + "\n")
+            dist = ["sample\t" + "\t".join(samples)]
+            for i, sample in enumerate(samples):
+                vals = [abs(col_sums[i] - col_sums[j]) for j in range(len(samples))]
+                dist.append(sample + "\t" + "\t".join("%.2f" % v for v in vals))
+            write(outdir_p / f"{pref}.sample.dists.txt", "\n".join(dist) + "\n")
+            write(outdir_p / f"{pref}.plots.pdf", "%PDF-stub\n")
+            write(outdir_p / f"{pref}.dds.RData", "stub\n")
     sys.exit(0)
 
 if TOOL == "annotatePeaks.pl":
@@ -490,8 +537,63 @@ if TOOL == "featureCounts":
     if fail_or_noout("featureCounts"):
         sys.exit(0)
     out = opt_value("-o", "counts.txt")
-    write(out, "Geneid\tChr\tStart\tEnd\tStrand\tLength\tS1\npeak1\tchr1\t1\t10\t+\t10\t5\n")
-    write(out + ".summary", "Status\tS1\nAssigned\t5\n")
+    saf = opt_value("-a", "")
+    bams = positionals(
+        skip_values={"-F", "-T", "-a", "-o", "-s", "-t", "-g", "-G", "-J", "--fracOverlap"},
+        argv=ARGS,
+    )
+    bams = [b for b in bams if b.endswith(".bam")]
+    features = []
+    if saf and Path(saf).exists():
+        lines = [ln for ln in read_text(saf).splitlines() if ln.strip()]
+        if lines and lines[0].split("\t")[0].lower() == "geneid":
+            lines = lines[1:]
+        for ln in lines:
+            f = ln.split("\t")
+            if len(f) >= 5:
+                features.append((f[0], f[1], int(f[2]), int(f[3]), f[4]))
+    reads_per_bam, sample_names = [], []
+    for bam in bams:
+        sample_names.append(Path(bam).name)
+        reads = []
+        if Path(bam).exists():
+            for ln in read_text(bam).splitlines():
+                if not ln.startswith("READ\t"):
+                    continue
+                m = re.search(r"\bchr=(\S+)", ln)
+                chrom = m.group(1) if m else "chr1"
+                m = re.search(r"\bstart=(\d+)", ln)
+                start = int(m.group(1)) if m else 1
+                m = re.search(r"\bend=(\d+)", ln)
+                end = int(m.group(1)) if m else start + 1
+                reads.append((chrom, start, end))
+        reads_per_bam.append(reads)
+    header = ["Geneid", "Chr", "Start", "End", "Strand", "Length"] + sample_names
+    lines = ["# Program:featureCounts v2.0.1; Command:stub", "\t".join(header)]
+    for gene, chrom, start, end, strand in features:
+        counts = []
+        for reads in reads_per_bam:
+            n = 0
+            for rchr, rs, re_ in reads:
+                if rchr == chrom and rs < end and re_ > start:
+                    n += 1
+            counts.append(n)
+        lines.append(
+            "\t".join([gene, chrom, str(start), str(end), strand, str(end - start + 1)]
+                      + [str(c) for c in counts])
+        )
+    assigned = []
+    for reads in reads_per_bam:
+        n = 0
+        for rchr, rs, re_ in reads:
+            if any(rchr == chrom and rs < end and re_ > start
+                   for _, chrom, start, end, _ in features):
+                n += 1
+        assigned.append(n)
+    write(out, "\n".join(lines) + "\n")
+    write(out + ".summary",
+          "Status\t" + "\t".join(sample_names) + "\n"
+          "Assigned\t" + "\t".join(str(a) for a in assigned) + "\n")
     sys.exit(0)
 
 if TOOL == "bowtie2":
