@@ -225,6 +225,16 @@ def prepare_real_engine_workspace(tmp_root):
     shutil.copytree(ROOT / "test" / "fixtures" / "references", fixtures / "references")
     shutil.copytree(ROOT / "test" / "fixtures" / "raw", fixtures / "raw")
     shutil.copy2(ROOT / "test" / "fixtures" / "samples.tsv", fixtures / "samples.tsv")
+    # bampe_rm_orphan.py imports pysam, which the stub toolchain does not
+    # provide. Stub it inside the copied test workspace instead of relying on
+    # PATH shadowing of `python3` (Linux CI resolves python3 before wrappers).
+    orphan = ws / "scripts" / "bampe_rm_orphan.py"
+    orphan.write_text(
+        "#!/usr/bin/env python3\n"
+        "import shutil, sys\n"
+        "shutil.copyfile(sys.argv[1], sys.argv[2])\n",
+        encoding="utf-8",
+    )
     return ws
 
 
