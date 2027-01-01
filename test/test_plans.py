@@ -537,10 +537,11 @@ def save_macs_pileup_plan():
 
 @test
 def clean_tree_optional_semantics_mutation():
-    """oxo-flow >= 0.38.1 credits planned producers for optional inputs: adding
-    `optional = true` to the MACS3 consumer no longer skips it on a clean tree.
-    A real gate mutation (flipping the broad `when` condition) must still make
-    the plan skip the rule, and the fixed tree runs it."""
+    """oxo-flow >= 0.38.1 credits planned producers for optional inputs: the
+    optional-gated MACS3 consumer (downstream of the optional alignment/filter
+    skip chain) still runs on a clean tree.  A real gate mutation (flipping the
+    broad `when` condition) must still make the plan skip the rule, and the
+    fixed tree runs it."""
     import shutil, tempfile
     with tempfile.TemporaryDirectory(prefix="chip-optional-mut-") as tmp:
         shadow = Path(tmp) / "wf"
@@ -553,14 +554,11 @@ def clean_tree_optional_semantics_mutation():
         shutil.copytree(H.ROOT / "modules", mods)
         peaks = mods / "peaks.oxoflow"
         text = peaks.read_text(encoding="utf-8")
-        old_block = (
-            'output = [\n'
-            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak",\n'
-            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls",\n'
-            ']\n'
-        )
-        assert text.count(old_block) == 1
-        opt_text = text.replace(old_block, old_block + "optional = true\n", 1)
+        # The broad MACS3 consumer itself now carries optional = true so the
+        # optional alignment/filter skip chain propagates through it.
+        macs3_block = text.split('name = "macs3_callpeak"', 1)[1].split("[[rules]]", 1)[0]
+        assert "optional = true" in macs3_block
+        opt_text = text
         peaks.write_text(opt_text, encoding="utf-8")
         proc = H.subprocess.run(
             [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
@@ -591,10 +589,7 @@ def clean_tree_optional_semantics_mutation():
         baseline_extra = H.rule_map(json.loads(proc.stdout))
         assert baseline_extra["peaks::macs3_callpeak_S1_REP1"]["status"] == "run", \
             baseline_extra["peaks::macs3_callpeak_S1_REP1"]
-        old_gate = (
-            "when = \"!config.narrow_peak && wildcard.control != '' && "
-            "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)\""
-        )
+        old_gate = "when = \"!config.narrow_peak && wildcard.control != ''\""
         # The broad MACS3 and FRiP rules share this exact gate text; mutate
         # the first occurrence (macs3_callpeak, which precedes frip_score).
         assert opt_text.count(old_gate) >= 1

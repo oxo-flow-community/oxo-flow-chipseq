@@ -18,6 +18,7 @@ description = "Consensus peaks across IP samples, boolean annotation, featureCou
 [[rules]]
 name = "macs3_consensus"
 description = "Consensus peaks across IP samples (local nf-core/chipseq module)"
+optional = "any"
 input = []
 output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.txt",
@@ -92,6 +93,7 @@ conda = "envs/macs3-consensus.yaml"
 [[rules]]
 name = "macs3_consensus_narrow"
 description = "Consensus peaks across IP samples (local nf-core/chipseq module, narrow_peak mode)"
+optional = "any"
 input = []
 output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.txt",
@@ -286,6 +288,7 @@ conda = "envs/core.yaml"
 [[rules]]
 name = "subread_featurecounts"
 description = "Quantify reads in consensus peaks with featureCounts (nf-core/subread/featurecounts)"
+optional = "any"
 input = ["results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.saf"]
 output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -340,6 +343,7 @@ conda = "envs/subread.yaml"
 [[rules]]
 name = "subread_featurecounts_narrow"
 description = "Quantify reads in consensus peaks with featureCounts (nf-core/subread/featurecounts, narrow_peak mode)"
+optional = "any"
 input = ["results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.saf"]
 output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",

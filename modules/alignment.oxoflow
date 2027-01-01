@@ -294,9 +294,10 @@ conda = "envs/chromap-samtools.yaml"
 [[rules]]
 name = "sort_align"
 description = "Coordinate-sort aligned BAM (nf-core/samtools/sort; per-library with the {library} fan-out — single-library default keeps the .Lb name)"
+depends_on = ["qc::pair_cleanup"]
+optional = true
 input = ["results/bwa/library/{pair_id}.{library}.bam", "{config.fasta}"]
 output = ["results/bwa/library/{pair_id}.{library}.sorted.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', '^([0-9]+)$') >= config.min_trimmed_reads)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_align.{pair_id}.{library}.XXXXXX")
@@ -318,9 +319,9 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "index_align"
 description = "Index aligned BAM (nf-core/samtools/index)"
+optional = true
 input = ["results/bwa/library/{pair_id}.{library}.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/library/{pair_id}.{library}.sorted.bam.bai"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', '^([0-9]+)$') >= config.min_trimmed_reads)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_align.{pair_id}.{library}.XXXXXX")
@@ -341,13 +342,13 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "stats_align"
 description = "samtools stats on aligned BAM (nf-core/samtools/stats)"
+optional = true
 input = [
     "results/bwa/library/{pair_id}.{library}.sorted.bam",
     "results/bwa/library/{pair_id}.{library}.sorted.bam.bai",
     "{config.fasta}",
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.stats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', '^([0-9]+)$') >= config.min_trimmed_reads)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_align.{pair_id}.{library}.XXXXXX")
@@ -369,12 +370,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "flagstat_align"
 description = "samtools flagstat on aligned BAM (nf-core/samtools/flagstat)"
+optional = true
 input = [
     "results/bwa/library/{pair_id}.{library}.sorted.bam",
     "results/bwa/library/{pair_id}.{library}.sorted.bam.bai",
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.flagstat"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', '^([0-9]+)$') >= config.min_trimmed_reads)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_align.{pair_id}.{library}.XXXXXX")
@@ -396,12 +397,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "idxstats_align"
 description = "samtools idxstats on aligned BAM (nf-core/samtools/idxstats)"
+optional = true
 input = [
     "results/bwa/library/{pair_id}.{library}.sorted.bam",
     "results/bwa/library/{pair_id}.{library}.sorted.bam.bai",
 ]
 output = ["results/bwa/library/samtools_stats/{pair_id}.{library}.sorted.bam.idxstats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', '^([0-9]+)$') >= config.min_trimmed_reads)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_align.{pair_id}.{library}.XXXXXX")
@@ -423,6 +424,7 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "mergesamfiles"
 description = "Merge per-library BAMs with Picard MergeSamFiles (nf-core/picard/mergesamfiles; gathers every {library} — single-library default merges the one .Lb.sorted.bam)"
+optional = "any"
 # The expand_inputs wildcard is deliberately named `{lib}`, not `{library}`:
 # `{library}` is the [[values]] table that fans out the per-library alignment
 # chain, and reusing that name here would also instantiate this aggregation
@@ -434,7 +436,6 @@ expand_inputs = [
 ]
 input = []
 output = ["results/bwa/merged_library/{pair_id}.mLb.sorted.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 depends_on = ["qc::trim_filter", "qc::pair_cleanup"]
 shell = """
 set -euo pipefail
@@ -479,6 +480,7 @@ conda = "envs/picard.yaml"
 [[rules]]
 name = "markduplicates"
 description = "Mark duplicates with Picard MarkDuplicates (nf-core/picard/markduplicates)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.sorted.bam",
     "{config.fasta}",
@@ -488,7 +490,6 @@ output = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam",
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt",
 ]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/markduplicates.{pair_id}.XXXXXX")
@@ -516,9 +517,9 @@ conda = "envs/picard-samtools.yaml"
 [[rules]]
 name = "index_markdup"
 description = "Index markdup BAM (nf-core/samtools/index)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_markdup.{pair_id}.XXXXXX")
@@ -539,13 +540,13 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "stats_markdup"
 description = "samtools stats on markdup BAM (nf-core/samtools/stats)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai",
     "{config.fasta}",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.stats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_markdup.{pair_id}.XXXXXX")
@@ -567,12 +568,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "flagstat_markdup"
 description = "samtools flagstat on markdup BAM (nf-core/samtools/flagstat)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.flagstat"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_markdup.{pair_id}.XXXXXX")
@@ -594,12 +595,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "idxstats_markdup"
 description = "samtools idxstats on markdup BAM (nf-core/samtools/idxstats)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam.idxstats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_markdup.{pair_id}.XXXXXX")

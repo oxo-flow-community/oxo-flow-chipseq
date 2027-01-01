@@ -178,7 +178,10 @@ conda = "envs/trim-galore.yaml"
 # the getTrimGaloreReadsAfterFiltering channel filter). Reads the per-library
 # retained counts written by trimgalore and records the sorted list of
 # libraries with retained >= config.min_trimmed_reads plus a per-pair
-# pass/fail status marker (1/0) consumed by runtime `when` gates downstream.
+# pass/fail status marker (1/0) consumed by cleanup/aggregate shells; the
+# downstream per-sample chains skip via optional input propagation after
+# pair_cleanup removes dropped outputs (the aligners keep the retained-count
+# reader gate).
 [[rules]]
 name = "trim_filter"
 description = "Drop libraries below min_trimmed_reads after trimming (upstream TrimGalore filter)"

@@ -35,6 +35,7 @@ description = "Consensus peaks per antibody, boolean annotation, featureCounts q
 [[rules]]
 name = "macs3_consensus_multi"
 description = "Consensus peaks across each antibody's IP samples (local nf-core/chipseq module, multi-antibody mode)"
+optional = "any"
 input_groups = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.broadPeak", group_by = "meta.antibody" },
 ]
@@ -104,6 +105,7 @@ conda = "envs/macs3-consensus.yaml"
 [[rules]]
 name = "macs3_consensus_narrow_multi"
 description = "Consensus peaks across each antibody's IP samples (local nf-core/chipseq module, narrow_peak + multi-antibody mode)"
+optional = "any"
 input_groups = [
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{sample}_peaks.narrowPeak", group_by = "meta.antibody" },
 ]
@@ -313,6 +315,7 @@ conda = "envs/core.yaml"
 [[rules]]
 name = "subread_featurecounts_multi"
 description = "Quantify reads in each antibody's consensus peaks with featureCounts (nf-core/subread/featurecounts, multi-antibody mode)"
+optional = "any"
 input_groups = [
     { pattern = "results/bwa/merged_library/{sample}.mLb.clN.sorted.bam", group_by = "meta.antibody" },
 ]
@@ -370,6 +373,7 @@ conda = "envs/subread.yaml"
 [[rules]]
 name = "subread_featurecounts_narrow_multi"
 description = "Quantify reads in each antibody's consensus peaks with featureCounts (nf-core/subread/featurecounts, narrow_peak + multi-antibody mode)"
+optional = "any"
 input_groups = [
     { pattern = "results/bwa/merged_library/{sample}.mLb.clN.sorted.bam", group_by = "meta.antibody" },
 ]

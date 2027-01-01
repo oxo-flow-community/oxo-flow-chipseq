@@ -10,12 +10,12 @@ description = "BAM filtering (bamtools), orphan removal, samtools QC, preseq, pi
 [[rules]]
 name = "bamtools_filter"
 description = "Filter reads with samtools view + bamtools filter (local nf-core/chipseq module)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bamtools_filter.{pair_id}.XXXXXX")
@@ -64,9 +64,9 @@ conda = "envs/bamtools-samtools.yaml"
 [[rules]]
 name = "sort_name"
 description = "Name-sort filtered BAM (nf-core/samtools/sort)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_name.{pair_id}.XXXXXX")
@@ -88,9 +88,9 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "bam_remove_orphans"
 description = "Remove orphan reads with bampe_rm_orphan.py (local nf-core/chipseq module)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bam_remove_orphans.{pair_id}.XXXXXX")
@@ -113,9 +113,9 @@ conda = "envs/pysam.yaml"
 [[rules]]
 name = "sort_filter"
 description = "Coordinate-sort filtered BAM (nf-core/samtools/sort)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_filter.{pair_id}.XXXXXX")
@@ -137,9 +137,9 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "index_filter"
 description = "Index filtered BAM (nf-core/samtools/index)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_filter.{pair_id}.XXXXXX")
@@ -160,13 +160,13 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "stats_filter"
 description = "samtools stats on filtered BAM (nf-core/samtools/stats)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
     "{config.fasta}",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.stats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_filter.{pair_id}.XXXXXX")
@@ -188,12 +188,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "flagstat_filter"
 description = "samtools flagstat on filtered BAM (nf-core/samtools/flagstat)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.flagstat"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_filter.{pair_id}.XXXXXX")
@@ -215,12 +215,12 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "idxstats_filter"
 description = "samtools idxstats on filtered BAM (nf-core/samtools/idxstats)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.idxstats"]
-when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_filter.{pair_id}.XXXXXX")
@@ -242,6 +242,7 @@ conda = "envs/samtools-1.17.yaml"
 [[rules]]
 name = "preseq"
 description = "Preseq library complexity estimation (nf-core/preseq/lcextrap)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam"]
 output = [
     "results/bwa/merged_library/preseq/{pair_id}.mLb.mkD.lc_extrap.txt",
@@ -282,7 +283,7 @@ done
 mv "$SCRATCH/lc_extrap.txt" {output[0]}
 mv "$SCRATCH/command.log" {output[1]}
 """
-when = "!config.skip_preseq && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
+when = "!config.skip_preseq"
 
 retries = 2
 
@@ -296,6 +297,7 @@ conda = "envs/preseq.yaml"
 [[rules]]
 name = "picard_collectmultiplemetrics"
 description = "Picard CollectMultipleMetrics on filtered BAM (nf-core/picard/collectmultiplemetrics)"
+optional = true
 input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam",
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
@@ -331,7 +333,7 @@ for ext in alignment_summary_metrics insert_size_metrics quality_distribution_me
     esac
 done
 """
-when = "!config.skip_picard_metrics && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
+when = "!config.skip_picard_metrics"
 
 [rules.resources]
 threads = 6
@@ -343,6 +345,7 @@ conda = "envs/picard.yaml"
 [[rules]]
 name = "phantompeakqualtools"
 description = "Phantompeakqualtools strand cross-correlation (nf-core/phantompeakqualtools)"
+optional = true
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam"]
 output = [
     "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.out",
@@ -372,7 +375,7 @@ for ext in spp.out spp.pdf spp.Rdata; do
     mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
 done
 """
-when = "!config.skip_spp && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
+when = "!config.skip_spp"
 
 [rules.resources]
 threads = 6
@@ -384,6 +387,7 @@ conda = "envs/phantompeakqualtools.yaml"
 [[rules]]
 name = "multiqc_custom_phantompeakqualtools"
 description = "Build SPP MultiQC custom content (local nf-core/chipseq module)"
+optional = true
 input = [
     "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.out",
     "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.Rdata",
@@ -412,7 +416,7 @@ for f in {pair_id}.spp_correlation_mqc.tsv {pair_id}.spp_nsc_mqc.tsv {pair_id}.s
     mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
 done
 """
-when = "!config.skip_spp && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
+when = "!config.skip_spp"
 
 [rules.resources]
 threads = 1

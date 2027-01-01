@@ -473,7 +473,7 @@ ported are listed with reasons.
 | SUBREAD_FEATURECOUNTS | `subread_featurecounts` | subread 2.0.1 | identical (`-F SAF -O --fracOverlap 0.2 -p -s 0`, counts IP-sample BAMs only); keeps BAMs for zero-peak IP samples like upstream (BAM channels are unfiltered) while dropping control-drop (`peak_status=0`) samples, and sorts the BAM path list alphabetically; strict shell, validates non-empty BAM list and counts/summary in scratch before moving; gated on `narrow_peak=false` |
 | DESEQ2_QC (local) | `deseq2_qc` | R 4.2, DESeq2 1.38.0, optparse 1.7.3, ggplot2 3.4.2, pheatmap 1.0.12, RColorBrewer 1.1_3 (port-pinned closure; upstream conda spec unpinned) | identical invocation (`--id_col 1 --sample_suffix .mLb.clN.sorted.bam --count_col 7`, header sed `_1` suffixes, mv to deseq2/); `--vst TRUE` is emitted only when `config.deseq2_vst=true` (upstream default); `false` runs the script's rlog branch with no `--vst` flag (upstream `conf/modules.config:692`) and invalid values fail closed; documented low-variance fallback: when `varianceStabilizingTransformation` errors, it emits a warning, uses `log2(normalized counts + 1)` for PCA/clustering, and records `metadata(dds)$qc_transform = "log2(normalized+1)_fallback"`; degenerate all-equal sample distances get explicit non-degenerate `pheatmap` breaks so the heatmap page is still produced instead of being skipped; strict shell, scratch-isolated and all outputs validated; gated on `narrow_peak=false` |
 | IGV (local) | `igv` | python 3.8.3 | identical session XML via `igv_files_to_session.py ... --path_prefix '../../../'`, so `results/...` resource entries resolve from the published XML directory `results/igv/{broad_peak,narrow_peak}/` to the actual `results/...` files (and `../../genome/genome.fa` resolves to `results/genome/genome.fa`); layout tests assert every resource path exists for single-antibody, multi-antibody, broad and narrow sessions; genome.fa publish, consensus guard; `antibody.txt` path mappings are exact/final-component replacements, so a root-relative consensus path already equal to its mapping is not expanded twice; the input lists are **pinned to the current run**: bigWigs iterate `config.pair_ids` but skip pairs with `status.txt=0` and (when trimming is active) `peak_status.txt=0`; peaks iterate `config.ip_ids`, skipping `peak_status=0` and zero-byte/empty peak files (upstream filtered peak channel; missing eligible peak files fail closed), consensus/antibody.txt use `config.antibody` (or the `metadata_file` antibody set in multi-antibody mode, parsed header-aware by `scripts/metadata_antibodies.py`), so stale files from removed samples cannot enter sessions; unexpected consensus outputs not present in `[config].metadata_file` also fail closed (catching drift/stale consensus directories), and the helper fails on malformed metadata tables, though a missing replicate row within an existing antibody is not detected by this scan (run `scripts/check_metadata_sync.py`); strict shell, scratch-isolated, missing current inputs fail closed while `skip_consensus_peaks` leaves consensus optional; gated on `narrow_peak=false` |
-| MULTIQC (local) | `multiqc` | multiqc 1.23, plotly 5.24.1, kaleido 0.2.1 | upstream mechanism replicated with per-rule scratch: `scripts/multiqc_config_with_library.py` derives `$SCRATCH/multiqc_config.yml` from `assets/multiqc_config.yml` (injecting a single-library suffix-cleanup regex only when `library_ids` has one entry; multi-library runs keep `.{library}` names distinct, and the static `.Lb` cleanup entry is gone) and it is passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); hard (non-optional) inputs (`multiqc_workflow_summary` plus conditional QC patterns in `expand_inputs`, whose absent entries are tolerated when skip flags disable producers, matching upstream's `.ifEmpty([])` channels; deliberately non-optional so clean-tree plans on oxo-flow >= 0.38.1 keep the report); `depends_on` and `expand_inputs` include the `qc::pair_cleanup` / `peaks::ip_cleanup` markers so stale files from dropped libraries/control-drop/zero-peak IPs are removed before MultiQC scans `.`; config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false`. Known limitation: MultiQC scans `.` like upstream, so stale result files from samples removed from the workflow are not generically pruned; such files should be cleaned or the run started in a fresh workdir |
+| MULTIQC (local) | `multiqc` | multiqc 1.23, plotly 5.24.1, kaleido 0.2.1 | upstream mechanism replicated with per-rule scratch: `scripts/multiqc_config_with_library.py` derives `$SCRATCH/multiqc_config.yml` from `assets/multiqc_config.yml` (injecting a single-library suffix-cleanup regex only when `library_ids` has one entry; multi-library runs keep `.{library}` names distinct, and the static `.Lb` cleanup entry is gone) and it is passed as `multiqc -f -o "$SCRATCH" -c "$SCRATCH/multiqc_config.yml" .` (no cwd config staging); required (`multiqc_workflow_summary`) plus conditional QC patterns in `expand_inputs` whose absent entries are tolerated when skip flags/optional drop propagation remove producers, matching upstream's `.ifEmpty([])` channels; the rule is `optional = "any"` so dropped per-sample instances do not block the report while the always-planned workflow summary keeps clean-tree plans runnable); `depends_on` and `expand_inputs` include the `qc::pair_cleanup` / `peaks::ip_cleanup` markers so stale files from dropped libraries/control-drop/zero-peak IPs are removed before MultiQC scans `.`; config `path_filters`/`report_section_order` adapted to this port's `results/` layout; report, `multiqc_data/` and `multiqc_plots/` validated then moved into `results/multiqc/broad_peak/`; gated on `narrow_peak=false`. Known limitation: MultiQC scans `.` like upstream, so stale result files from samples removed from the workflow are not generically pruned; such files should be cleaned or the run started in a fresh workdir |
 | MACS2_CALLPEAK / FRIP_SCORE / MULTIQC_CUSTOM_PEAKS / HOMER_ANNOTATEPEAKS / PLOT_MACS3_QC / PLOT_HOMER_ANNOTATEPEAKS / MACS3_CONSENSUS / HOMER_ANNOTATEPEAKS (consensus) / ANNOTATE_BOOLEAN_PEAKS / SUBREAD_FEATURECOUNTS / DESEQ2_QC / IGV / MULTIQC — narrow_peak mode | `*_narrow` rules (14, plus `*_narrow_multi` twins) | same tools | identical commands with the upstream narrow_peak layout: MACS3 without `--broad/--broad-cutoff` (plus `*_summits.bed`), `narrowPeak` suffixes everywhere, `narrow_peak/` dirs (macs3, consensus, igv, multiqc), consensus merge of columns 2-10 (`collapse` x9) and `--is_narrow_peak`; shares the zero-peak/control-drop filtering, sorted inputs, conditional VST, and adds `ip_cleanup_narrow`; all gated on `narrow_peak=true` |
 | GTF2BED | `gtf2bed` | perl 5.26.2 | gated (`make_gene_bed`); runs the upstream `bin/gtf2bed` script verbatim; output fixed at `results/genome/gene.bed` (upstream names it after the GTF basename) |
 | GENOME_BLACKLIST_REGIONS | `blacklist_regions` | bedtools 2.30.0 | gated (`make_blacklist_regions`); identical `sortBed \| complementBed` pipeline producing `chrom.sizes.include_regions.bed` (a regions-to-keep file: point `blacklist` at it with `blacklist_mode = "include"`; the default `blacklist_mode = "exclude"` expects a true blacklist BED) |
@@ -516,8 +516,12 @@ ported are listed with reasons.
   records the same retained count in
   `results/trimgalore/qc/{pair_id}.{library}.retained.txt`, and drops
   below-threshold libraries/fully dropped pairs from alignment and all
-  downstream steps via runtime `when` gates on the markers produced by
-  `trim_filter`. Two deliberate differences from upstream: a missing or
+  downstream steps. The aligners keep the retained-count reader `when` gate;
+  the downstream per-sample chains use `optional = true` input propagation
+  after `pair_cleanup` removes dropped outputs (aggregate/cleanup/report rules
+  use `optional = "any"` so absent dropped instances do not block surviving
+  samples), with shells still filtering against the `trim_filter`/
+  `peak_input_gate` status markers. Two deliberate differences from upstream: a missing or
   unparseable trimming report fails closed (upstream keeps the library), and
   a configurable threshold can be lowered (e.g. `--arg min_trimmed_reads=1`
   for tiny test data). FASTQC/TRIMGALORE outputs are retained for dropped
@@ -532,7 +536,8 @@ ported are listed with reasons.
   side by the IP+control join. The port reproduces this: MACS3 may publish an
   empty `*_peaks.broadPeak`/`narrowPeak` (the `.xls` summary must still be
   non-empty), `multiqc_custom_peaks*`/`homer_annotatepeaks*` are skipped when
-  the peak file is empty, consensus/plot/IGV shells drop zero-peak and
+  the peak file is empty (explicit `file_size(peak) > 0` gate; dropped pairs
+  skip via optional-input propagation), consensus/plot/IGV shells drop zero-peak and
   `peak_status=0` samples (failing closed if an eligible sample's
   peak/annotation is missing, or if no non-empty eligible peaks remain for the
   aggregate plot rules), `subread_featurecounts` keeps all non-dropped IP
@@ -714,20 +719,31 @@ ported are listed with reasons.
   `skip_consensus_peaks` or `skip_deseq2_qc` are set.
   `skip_consensus_peaks` no longer requires `skip_igv`/`skip_multiqc`: IGV
   omits the consensus lists, MultiQC reports the remaining QC sections.
-- **No `optional` on `when`-gated / planned-producer rules**: on oxo-flow
+- **Optional-input skip propagation (oxo-flow >= 0.38.1)**: on oxo-flow
   >= 0.38.1, `optional` inputs are credited to planned producers (the
   0.38.0 bug that resolved them only against files already on disk at plan
-  time, skipping rules on a clean tree, was fixed in 0.38.1). The port still
-  declares hard inputs guaranteed by the `when` gates and the upstream DAG
-  for MACS3, FRiP, HOMER, plotFingerprint, MultiQC and IGV, and pins
-  oxo-flow >= 0.38.1 in CI, `metadata.json` and this README. Alternative-
-  candidate rules (read QC/trimming and aligners, whose inputs are trimmed vs
-  raw/legacy FASTQs) keep `optional = "any"` and still declare
-  `{config.fasta}`, so an empty `star_index` or missing reads runs the
-  fail-closed shell instead of silently skipping the rule. A mutation test
-  now asserts the 0.38.1 contract (adding `optional = true` to a rule whose
-  producer is planned keeps it runnable) and a separate `when`-gate mutation
-  proves gate changes still skip rules.
+  time, skipping rules on a clean tree, was fixed in 0.38.1). The port uses
+  that contract for the post-trim drop chain: aligners keep the retained-count
+  reader `when` gate, downstream per-sample alignment/filter/track/peak rules
+  are `optional = true`, and cleanup (`pair_cleanup`, `ip_cleanup`) removes
+  dropped outputs so an optional consumer skips cleanly instead of reading a
+  stale file; `mergesamfiles`, the skip-tolerant consensus front-end
+  (`macs3_consensus*`, `subread_featurecounts*`) and aggregate/cleanup/report
+  rules that must run for surviving samples are `optional = "any"` so a
+  missing dropped instance does not block them; downstream consensus
+  annotation/DESeq2 rules stay non-optional so they skip if the consensus
+  front-end produced no output instead of running against only external
+  reference assets. HOMER/custom peak MultiQC keep the
+  explicit `file_size(peak) > 0` reader gate for zero-peak IPs. This keeps
+  branch gating exact while avoiding a per-rule runtime-reader `when` on every
+  downstream instance (oxo-flow 0.38.1's planner is roughly 12x slower when
+  many reader `when` conditions are present). Alternative-candidate rules
+  (read QC/trimming and aligners, whose inputs are trimmed vs raw/legacy
+  FASTQs) keep `optional = "any"` and still declare `{config.fasta}`, so an
+  empty `star_index` or missing reads runs the fail-closed shell instead of
+  silently skipping the rule. A mutation test asserts the 0.38.1 contract (the
+  optional-gated MACS3 consumer still runs on a clean tree) and a separate
+  `when`-gate mutation proves gate changes still skip rules.
 - **MultiQC config**: `path_filters` and `report_section_order` were adapted
   to the port's `results/` layout and the `antibody.txt` convention; the
   `multiqc_multi` variant scans the per-antibody `consensus/{antibody}/`
