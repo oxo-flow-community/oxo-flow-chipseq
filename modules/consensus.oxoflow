@@ -73,11 +73,13 @@ for f in {config.antibody}.consensus_peaks.txt {config.antibody}.consensus_peaks
 done
 mv "$OUT"/{config.antibody}.consensus_peaks.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{config.antibody}.consensus_peaks.bed "$OUT"/{config.antibody}.consensus_peaks.saf "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{config.antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-# No depends_on: the ip_ids-scoped expand_inputs below already edges to the IP callpeak
-# instances. A rule-level depends_on would also edge to the control samples, whose
-# callpeak instances are pruned from the DAG (wildcard.control == '') and then block
-# this rule — and, via skipped-no-output propagation, the whole consensus tail.
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate"]
+# Only the singleton aggregate gate is declared here; the ip_ids-scoped
+# expand_inputs below already edge to the IP callpeak instances. A per-sample
+# depends_on would also edge to the control samples, whose callpeak instances
+# are pruned from the DAG (wildcard.control == '') and then block this rule —
+# and, via skipped-no-output propagation, the whole consensus tail.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -147,8 +149,10 @@ for f in {config.antibody}.consensus_peaks.txt {config.antibody}.consensus_peaks
 done
 mv "$OUT"/{config.antibody}.consensus_peaks.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{config.antibody}.consensus_peaks.bed "$OUT"/{config.antibody}.consensus_peaks.saf "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{config.antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-# No depends_on (see macs3_consensus): expand_inputs edges to the IP narrow-callpeak instances.
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate_narrow"]
+# Only the singleton aggregate gate is declared (see macs3_consensus);
+# expand_inputs edge to the IP narrow-callpeak instances.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -163,6 +167,7 @@ conda = "envs/macs3-consensus.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus"
+optional = true
 description = "HOMER annotation of consensus peaks (nf-core/homer/annotatepeaks)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.bed",
@@ -192,6 +197,7 @@ conda = "envs/homer.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus_narrow"
+optional = true
 description = "HOMER annotation of consensus peaks (nf-core/homer/annotatepeaks, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.bed",
@@ -221,6 +227,7 @@ conda = "envs/homer.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks"
+optional = true
 description = "Add boolean fields to annotated consensus peaks (local nf-core/chipseq module)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.txt",
@@ -254,6 +261,7 @@ conda = "envs/core.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks_narrow"
+optional = true
 description = "Add boolean fields to annotated consensus peaks (local nf-core/chipseq module, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.txt",
@@ -327,8 +335,8 @@ featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a {input[0]} -s 0 -o 
 mv "$SCRATCH/featureCounts.txt" {output[0]}
 mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-depends_on = ["filter::flagstat_filter", "macs3_consensus"]
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["filter::flagstat_filter", "macs3_consensus", "peaks::peak_aggregate_gate"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -382,8 +390,8 @@ featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a {input[0]} -s 0 -o 
 mv "$SCRATCH/featureCounts.txt" {output[0]}
 mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-depends_on = ["filter::flagstat_filter", "macs3_consensus_narrow"]
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["filter::flagstat_filter", "macs3_consensus_narrow", "peaks::peak_aggregate_gate_narrow"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -397,6 +405,7 @@ conda = "envs/subread.yaml"
 
 [[rules]]
 name = "deseq2_qc"
+optional = true
 description = "DESeq2 PCA and sample clustering QC (local nf-core/chipseq module)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -445,6 +454,7 @@ conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "deseq2_qc_narrow"
+optional = true
 description = "DESeq2 PCA and sample clustering QC (local nf-core/chipseq module, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",

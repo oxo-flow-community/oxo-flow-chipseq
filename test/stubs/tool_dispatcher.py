@@ -144,17 +144,27 @@ if TOOL == "trim_galore":
     if total is None:
         total = str(len(read_names(fq2)))
     filtered = os.environ.get(f"STUB_TRIM_FILTERED_{key}", os.environ.get("STUB_TRIM_FILTERED", "0"))
-    report = (
-        "SUMMARISING RUN PARAMETERS\n"
-        "==========================\n"
-        f"Total reads processed: {total}\n"
+    # TrimGalore 0.6.7 paired-end report wording (source lines 1392-1393 and
+    # 2001-2002): each mate report has RUN STATISTICS and the
+    # "sequences processed in total" line, but only the R2 report contains the
+    # pair-length validation line that upstream reads. Emit the real wording so
+    # the parser tests exercise the actual R2 report format.
+    r1_report = (
+        f"\nRUN STATISTICS FOR INPUT FILE: {prefix}_1.fastq.gz\n"
+        "=============================================\n"
         f"{total} sequences processed in total\n"
-        "Reads with adapters: 0 (0.0%)\n"
-        f"Reads shorter than the length cutoff (but >20 bp): {filtered} (0.0%)\n"
-        f"Reads written (passing filters): {total} (100.0%)\n"
     )
-    write(f"{prefix}_1.fastq.gz_trimming_report.txt", report)
-    write(f"{prefix}_2.fastq.gz_trimming_report.txt", report)
+    r2_report = (
+        f"\nRUN STATISTICS FOR INPUT FILE: {prefix}_2.fastq.gz\n"
+        "=============================================\n"
+        f"{total} sequences processed in total\n"
+        f"Total number of sequences analysed for the sequence pair length validation: {total}\n"
+        "\n"
+        "Number of sequence pairs removed because at least one read was shorter "
+        f"than the length cutoff (20 bp): {filtered} (0.00%)\n"
+    )
+    write(f"{prefix}_1.fastq.gz_trimming_report.txt", r1_report)
+    write(f"{prefix}_2.fastq.gz_trimming_report.txt", r2_report)
     write(f"{prefix}_1_val_1_fastqc.html", "<html>stub</html>\n")
     write(f"{prefix}_2_val_2_fastqc.html", "<html>stub</html>\n")
     write(f"{prefix}_1_val_1_fastqc.zip", "PK\x03\x04stub\n")

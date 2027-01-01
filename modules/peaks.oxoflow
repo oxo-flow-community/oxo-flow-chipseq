@@ -476,11 +476,13 @@ for f in macs3_peak.summary.txt macs3_peak.plots.pdf; do
 done
 mv "$SCRATCH/macs3_peak.summary.txt" "$SCRATCH/macs3_peak.plots.pdf" results/bwa/merged_library/macs3/broad_peak/qc/
 """
-when = "!config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc"
-# No depends_on: the ip_ids-scoped expand_inputs below already edges to the IP callpeak
-# instances. A rule-level depends_on would also edge to the control samples, whose
-# callpeak instances never instantiate (when: wildcard.control == '') and would
-# block this rule as a missing dependency.
+when = "!config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate"]
+# No per-sample depends_on: the ip_ids-scoped expand_inputs below already edges to
+# the IP callpeak instances. A rule-level per-sample depends_on would also reach
+# the control samples, whose callpeak instances never instantiate
+# (when: wildcard.control == '') and would block this rule as a missing
+# dependency. Only the singleton aggregate gate is declared.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -532,8 +534,10 @@ for f in macs3_peak.summary.txt macs3_peak.plots.pdf; do
 done
 mv "$SCRATCH/macs3_peak.summary.txt" "$SCRATCH/macs3_peak.plots.pdf" results/bwa/merged_library/macs3/narrow_peak/qc/
 """
-when = "config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc"
-# No depends_on (see plot_macs3_qc): expand_inputs edges to the IP narrow-callpeak instances.
+when = "config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate_narrow"]
+# No per-sample depends_on (see plot_macs3_qc): expand_inputs edges to the IP
+# narrow-callpeak instances; only the singleton aggregate gate is declared.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -589,8 +593,10 @@ for f in macs3_annotatePeaks.summary.txt macs3_annotatePeaks.plots.pdf macs3_ann
 done
 mv "$SCRATCH/macs3_annotatePeaks.summary.txt" "$SCRATCH/macs3_annotatePeaks.plots.pdf" "$SCRATCH/macs3_annotatePeaks.summary_mqc.tsv" results/bwa/merged_library/macs3/broad_peak/qc/
 """
-when = "!config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc"
-# No depends_on (see plot_macs3_qc): expand_inputs edges to the IP homer_annotatepeaks instances.
+when = "!config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate"]
+# No per-sample depends_on (see plot_macs3_qc): expand_inputs edges to the IP
+# homer_annotatepeaks instances; only the singleton aggregate gate is declared.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.annotatePeaks.txt", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -646,8 +652,9 @@ for f in macs3_annotatePeaks.summary.txt macs3_annotatePeaks.plots.pdf macs3_ann
 done
 mv "$SCRATCH/macs3_annotatePeaks.summary.txt" "$SCRATCH/macs3_annotatePeaks.plots.pdf" "$SCRATCH/macs3_annotatePeaks.summary_mqc.tsv" results/bwa/merged_library/macs3/narrow_peak/qc/
 """
-when = "config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc"
-# No depends_on (see plot_macs3_qc).
+when = "config.narrow_peak && !config.skip_peak_annotation && !config.skip_peak_qc && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate_narrow"]
+# No per-sample depends_on (see plot_macs3_qc); only the singleton aggregate gate is declared.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.annotatePeaks.txt", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -743,6 +750,228 @@ printf 'ok\\n' > {output[0]}
 """
 when = "!config.skip_trimming && config.narrow_peak && wildcard.control != ''"
 depends_on = ["macs3_callpeak_narrow"]
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+[[rules]]
+name = "peak_aggregate_gate"
+description = "Gate consensus/plot/IGV aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain (broad mode)"
+optional = "any"
+input = ["assets/multiqc/peak_count_header.txt"]
+output = ["results/trimgalore/qc/peak_aggregate_broad_status.txt"]
+when = "!config.narrow_peak"
+expand_inputs = [
+    { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
+]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/peak_aggregate_gate.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+ELIGIBLE=0
+for p in {input}; do
+    case "$p" in
+        *_peaks.broadPeak) ;;
+        *) continue ;;
+    esac
+    base=${p##*/}
+    sname=${base%_peaks.broadPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] peak_aggregate_gate: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] peak_aggregate_gate: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] peak_aggregate_gate: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] && ELIGIBLE=1
+done
+if [ "$ELIGIBLE" = "1" ]; then
+    printf '1\\n' > "$SCRATCH/status.txt"
+else
+    rm -rf results/bwa/merged_library/macs3/broad_peak/consensus
+    rm -f results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt \
+        results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.plots.pdf \
+        results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt \
+        results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf \
+        results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary_mqc.tsv
+    rm -f results/igv/broad_peak/igv_session.xml \
+        results/igv/broad_peak/igv_files_orig.txt \
+        results/genome/genome.fa
+    printf '0\\n' > "$SCRATCH/status.txt"
+fi
+[ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_aggregate_gate produced no aggregate status" >&2; exit 1; }
+mv "$SCRATCH/status.txt" {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+[[rules]]
+name = "peak_aggregate_gate_narrow"
+description = "Gate consensus/plot/IGV aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain (narrow mode)"
+optional = "any"
+input = ["assets/multiqc/peak_count_header.txt"]
+output = ["results/trimgalore/qc/peak_aggregate_narrow_status.txt"]
+when = "config.narrow_peak"
+expand_inputs = [
+    { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak", variables = { pair_id = "config.ip_ids" } },
+]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/peak_aggregate_gate_narrow.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+ELIGIBLE=0
+for p in {input}; do
+    case "$p" in
+        *_peaks.narrowPeak) ;;
+        *) continue ;;
+    esac
+    base=${p##*/}
+    sname=${base%_peaks.narrowPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] peak_aggregate_gate_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] peak_aggregate_gate_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] peak_aggregate_gate_narrow: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] && ELIGIBLE=1
+done
+if [ "$ELIGIBLE" = "1" ]; then
+    printf '1\\n' > "$SCRATCH/status.txt"
+else
+    rm -rf results/bwa/merged_library/macs3/narrow_peak/consensus
+    rm -f results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.summary.txt \
+        results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.plots.pdf \
+        results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt \
+        results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf \
+        results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv
+    rm -f results/igv/narrow_peak/igv_session.xml \
+        results/igv/narrow_peak/igv_files_orig.txt \
+        results/genome/genome.fa
+    printf '0\\n' > "$SCRATCH/status.txt"
+fi
+[ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_aggregate_gate_narrow produced no aggregate status" >&2; exit 1; }
+mv "$SCRATCH/status.txt" {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+[[rules]]
+name = "peak_consensus_gate_multi"
+description = "Per-antibody consensus gate on surviving non-empty peaks; clean a zero-peak antibody's stale consensus outputs (broad mode)"
+optional = "any"
+input = ["assets/multiqc/peak_count_header.txt"]
+input_groups = [
+    { pattern = "results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.broadPeak", group_by = "meta.antibody" },
+]
+output = ["results/trimgalore/qc/peak_consensus_broad_{antibody}.txt"]
+when = "config.multi_antibody && !config.narrow_peak"
+depends_on = ["peaks::peak_aggregate_gate"]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/peak_consensus_gate_multi.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+ELIGIBLE=0
+for p in {input}; do
+    case "$p" in
+        *_peaks.broadPeak) ;;
+        *) continue ;;
+    esac
+    base=${p##*/}
+    sname=${base%_peaks.broadPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] peak_consensus_gate_multi: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] peak_consensus_gate_multi: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] peak_consensus_gate_multi: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] && ELIGIBLE=1
+done
+if [ "$ELIGIBLE" = "1" ]; then
+    printf '1\\n' > "$SCRATCH/status.txt"
+else
+    rm -rf "results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}"
+    printf '0\\n' > "$SCRATCH/status.txt"
+fi
+[ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_consensus_gate_multi produced no aggregate status" >&2; exit 1; }
+mv "$SCRATCH/status.txt" {output[0]}
+"""
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+[[rules]]
+name = "peak_consensus_gate_multi_narrow"
+description = "Per-antibody consensus gate on surviving non-empty peaks; clean a zero-peak antibody's stale consensus outputs (narrow mode)"
+optional = "any"
+input = ["assets/multiqc/peak_count_header.txt"]
+input_groups = [
+    { pattern = "results/bwa/merged_library/macs3/narrow_peak/{sample}_peaks.narrowPeak", group_by = "meta.antibody" },
+]
+output = ["results/trimgalore/qc/peak_consensus_narrow_{antibody}.txt"]
+when = "config.multi_antibody && config.narrow_peak"
+depends_on = ["peaks::peak_aggregate_gate_narrow"]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/peak_consensus_gate_multi_narrow.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+ELIGIBLE=0
+for p in {input}; do
+    case "$p" in
+        *_peaks.narrowPeak) ;;
+        *) continue ;;
+    esac
+    base=${p##*/}
+    sname=${base%_peaks.narrowPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] peak_consensus_gate_multi_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] peak_consensus_gate_multi_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] peak_consensus_gate_multi_narrow: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] && ELIGIBLE=1
+done
+if [ "$ELIGIBLE" = "1" ]; then
+    printf '1\\n' > "$SCRATCH/status.txt"
+else
+    rm -rf "results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}"
+    printf '0\\n' > "$SCRATCH/status.txt"
+fi
+[ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_consensus_gate_multi_narrow produced no aggregate status" >&2; exit 1; }
+mv "$SCRATCH/status.txt" {output[0]}
+"""
 
 [rules.resources]
 threads = 1

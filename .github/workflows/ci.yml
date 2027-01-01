@@ -8,10 +8,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     # The branch-complete suite includes the real-engine default/zero-peak/
-    # control-drop/multi-library runs (test_audit_fixes.py) and plan-heavy
-    # shell/review suites; runtime-reader when gates on oxo-flow 0.38.1 add
-    # planner overhead, so 10 minutes was too tight for the full matrix.
-    timeout-minutes: 25
+    # control-drop/multi-library/all-zero broad+narrow+multi runs
+    # (test_audit_fixes.py) and plan-heavy shell/review suites;
+    # runtime-reader when gates on oxo-flow 0.38.1 add planner overhead, so
+    # 25 minutes is too tight for the expanded full matrix.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 

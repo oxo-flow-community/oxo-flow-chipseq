@@ -75,7 +75,7 @@ python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/broad_peak/
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.
@@ -83,7 +83,7 @@ when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
 # producers are wired through expand_inputs whose absent entries are tolerated,
 # so the session still runs for surviving samples (the shell filters dropped
 # pairs/peaks against the status markers).
-depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus"]
+depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus", "peaks::peak_aggregate_gate"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig", variables = { pair_id = "config.pair_ids" } },
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
@@ -162,7 +162,7 @@ python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/narrow_peak/
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv"
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.
@@ -170,7 +170,7 @@ when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv"
 # producers are wired through expand_inputs whose absent entries are tolerated,
 # so the session still runs for surviving samples (the shell filters dropped
 # pairs/peaks against the status markers).
-depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus_narrow"]
+depends_on = ["tracks::ucsc_bedgraphtobigwig", "consensus::macs3_consensus_narrow", "peaks::peak_aggregate_gate_narrow"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig", variables = { pair_id = "config.pair_ids" } },
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak", variables = { pair_id = "config.ip_ids" } },

@@ -85,7 +85,9 @@ read_length = 100
 # Upstream TrimGalore post-trimming read-count filter (workflow hardcodes
 # 10000). Libraries with fewer retained reads after trimming are dropped from
 # alignment and all downstream steps; TrimGalore/FASTQC still run. Configurable
-# here so fixtures and real runs share the upstream default 10000.
+# here so fixtures and real runs share the upstream default 10000. Must be a
+# non-negative integer: the engine's retained-read `when` comparison uses
+# integer semantics, so decimal/non-numeric values fail closed in trim_filter.
 min_trimmed_reads = 10000
 
 # Sample metadata. pair_ids MUST be kept in sync with [[pairs]] (the oxo-flow

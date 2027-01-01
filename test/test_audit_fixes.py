@@ -101,7 +101,8 @@ def trimgalore_retained_parser_boundary_failclosed_and_mutation():
             ("10050", "50", 10000),
             ("10049", "50", 9999),
             ("12000", "0", 12000),
-            ("10001.9", "1.2", 10000),   # decimal totals -> int(total - filtered)
+            # upstream regex admits decimal tokens; parser floors total-filtered
+            ("10001.9", "1.2", 10000),
             ("9999.9", "0", 9999),
         ]
         for total, filtered, expected in cases:
@@ -111,9 +112,37 @@ def trimgalore_retained_parser_boundary_failclosed_and_mutation():
             assert _read(ws / retained_rel).strip() == str(expected), (
                 total, filtered, _read(ws / retained_rel), proc.stderr)
             assert (ws / "results/trimgalore/S1_REP1.Lb_2_val_2.fq.gz").exists()
-        # R1 report differs from R2: the shell must parse R2 (upstream regex).
+        # Real TrimGalore 0.6.7 paired-end R2 report wording (R1 has RUN
+        # STATISTICS + total but not the pair-length validation line); the
+        # parser must consume the real R2 line format, not a synthetic
+        # "Reads shorter than the length cutoff (but >20 bp)" line.
+        H.run_shell(cmd, ws, _me(env, {
+            "STUB_TRIM_TOTAL": "10050", "STUB_TRIM_FILTERED": "50",
+        }), expect_rc=0)
+        assert _read(ws / retained_rel).strip() == "10000"
+        r1 = ws / "results/trimgalore/logs/S1_REP1.Lb_1.fastq.gz_trimming_report.txt"
         r2 = ws / "results/trimgalore/logs/S1_REP1.Lb_2.fastq.gz_trimming_report.txt"
-        assert r2.exists()
+        r1_text = _read(r1)
+        r2_text = _read(r2)
+        assert "10050 sequences processed in total" in r1_text, r1_text
+        assert "10050 sequences processed in total" in r2_text, r2_text
+        assert "Total number of sequences analysed for the sequence pair length validation: 10050" in r2_text, r2_text
+        real_r2_line = ("Number of sequence pairs removed because at least one read was shorter "
+                        "than the length cutoff (20 bp): 50 (0.00%)")
+        assert real_r2_line in r2_text, r2_text
+        assert "shorter than the length cutoff" not in r1_text, r1_text
+        # mutation: reading the R1 report instead loses the pair-length line
+        # and mis-reports retained (10050 instead of 10000).
+        r1_parser = cmd.replace(
+            '"$SCRATCH/S1_REP1.Lb_2.fastq.gz_trimming_report.txt" > "$SCRATCH/retained.txt"',
+            '"$SCRATCH/S1_REP1.Lb_1.fastq.gz_trimming_report.txt" > "$SCRATCH/retained.txt"',
+            1,
+        )
+        assert r1_parser != cmd
+        H.run_shell(r1_parser, ws, _me(env, {
+            "STUB_TRIM_TOTAL": "10050", "STUB_TRIM_FILTERED": "50",
+        }), expect_rc=0)
+        assert _read(ws / retained_rel).strip() == "10050" != "10000"
         # unparseable total must fail closed and clear a stale marker
         _write(ws / retained_rel, "STALE\n")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_TRIM_TOTAL": "abc"}))
@@ -175,14 +204,30 @@ def trim_filter_threshold_boundary_multilib_drop_and_mutations():
         _write(marker, "10000\n")
         H.run_shell(mut, ws, env, expect_rc=0)
         assert status.read_text().strip() == "0"
-        # decimal threshold branch: 10001 >= 10000.5 passes, 10000 fails
-        mut_dec = default_cmd.replace('THRESH="10000"', 'THRESH="10000.5"', 1)
+        # non-integer/negative thresholds fail closed: the engine's when
+        # comparison uses integer retained reads, so accepting 10000.5 here
+        # would diverge (engine skips 10001 while trim_filter passes it).
+        for bad_thresh in ("10000.5", "10000.0", "-1", "1e3", "abc"):
+            mut_bad = default_cmd.replace('THRESH="10000"', 'THRESH="%s"' % bad_thresh, 1)
+            assert mut_bad != default_cmd
+            _write(marker, "10001\n")
+            _write(passing, "STALE\n")
+            _write(status, "STALE\n")
+            proc = H.run_shell(mut_bad, ws, env)
+            assert proc.returncode != 0 and "invalid min_trimmed_reads" in proc.stderr, (
+                bad_thresh, proc.returncode, proc.stderr)
+            assert not passing.exists() and not status.exists(), bad_thresh
+        # mutation: restoring the old decimal-accepting regex admits 10000.5
+        # and marks a 10001-read library as passing (the inconsistent state).
+        old_decimal_guard = "grep -Eq '^[0-9]+$'"
+        assert old_decimal_guard in default_cmd
+        mut_dec_accept = default_cmd.replace(
+            old_decimal_guard, "grep -Eq '^[0-9]+([.][0-9]+)?$'", 1)
+        mut_dec = mut_dec_accept.replace('THRESH="10000"', 'THRESH="10000.5"', 1)
+        assert mut_dec != default_cmd
         _write(marker, "10001\n")
         H.run_shell(mut_dec, ws, env, expect_rc=0)
         assert status.read_text().strip() == "1"
-        _write(marker, "10000\n")
-        H.run_shell(mut_dec, ws, env, expect_rc=0)
-        assert status.read_text().strip() == "0"
         # failure paths clear stale markers and fail closed
         _write(passing, "STALE\n")
         _write(status, "STALE\n")
@@ -1241,8 +1286,11 @@ def real_engine_default_zero_peak_control_drop_and_stale_rerun():
 
 @test
 def real_engine_multilibrary_trim_drop_gate():
-    """Engine-level library drop: Lb2 fails min_trimmed_reads=1 while Lb passes;
-    BWA Lb2 is gated/skipped and mergesamfiles only merges the passing library."""
+    """Engine-level library drop: Lb2 fails min_trimmed_reads=1 while Lb
+    passes. The explicit BWA aligner targets run Lb and skip Lb2 (no BWA
+    invocation / output for Lb2, proven through the stub args log before any
+    merge/pair_cleanup cleanup could mask it), and mergesamfiles only merges
+    the passing library."""
     with tempfile.TemporaryDirectory(prefix="chip-real-multilib-") as tmp:
         ws = H.prepare_real_engine_workspace(tmp)
         raw = ws / "test/fixtures/raw"
@@ -1256,11 +1304,19 @@ def real_engine_multilibrary_trim_drop_gate():
                     names = ["%s_%s_r%d" % (pair, lib, i) for i in range(4)]
                 H.write_fastq_gz(raw / ("%s.%s_R1.fastq.gz" % (pair, lib)), names)
                 H.write_fastq_gz(raw / ("%s.%s_R2.fastq.gz" % (pair, lib)), names)
+        args = ["--arg", "library_ids=Lb,Lb2", "--arg", "min_trimmed_reads=1"]
+        log1 = Path(tmp) / "aligner-args.log"
+        drop_env = {
+            "STUB_TRIM_FILTERED_S1_REP1_LB2": "10000",
+            "STUB_ARGS_LOG": str(log1),
+        }
+        # Explicit aligner targets + trim_filter: run BEFORE pair_cleanup, so
+        # no cleanup can hide a mistaken Lb2 alignment.
         ws2, env, proc = H.run_real_engine(
-            tmp, ws=ws,
-            extra_args=["--arg", "library_ids=Lb,Lb2", "--arg", "min_trimmed_reads=1"],
-            env_extra={"STUB_TRIM_FILTERED_S1_REP1_LB2": "10000"},
-            targets=("align::mergesamfiles_S1_REP1", "qc::pair_cleanup_S1_REP1"))
+            tmp, ws=ws, extra_args=args, env_extra=drop_env,
+            targets=("align::bwa_mem_library_Lb_S1_REP1",
+                     "align::bwa_mem_library_Lb2_S1_REP1",
+                     "qc::trim_filter_S1_REP1"))
         assert ws2 == ws and proc.returncode == 0
         assert _read(ws / "results/trimgalore/qc/S1_REP1.Lb.retained.txt").strip() == "4"
         assert _read(ws / "results/trimgalore/qc/S1_REP1.Lb2.retained.txt").strip() == "0"
@@ -1268,11 +1324,652 @@ def real_engine_multilibrary_trim_drop_gate():
         assert _read(ws / "results/trimgalore/qc/S1_REP1.passing_libraries.txt") == "Lb\n"
         assert (ws / "results/bwa/library/S1_REP1.Lb.bam").stat().st_size > 0
         assert not (ws / "results/bwa/library/S1_REP1.Lb2.bam").exists()
+        recs = _args_records(log1)
+        bwa = [" ".join(r["argv"]) for r in recs if r["tool"] == "bwa"]
+        assert bwa, ("no BWA invocation logged", [r["tool"] for r in recs])
+        assert any("S1_REP1.Lb" in s and "S1_REP1.Lb2" not in s for s in bwa), bwa
+        assert not any("S1_REP1.Lb2" in s for s in bwa), ("BWA ran for dropped Lb2", bwa)
+        assert any(r["tool"] == "trim_galore" and "S1_REP1.Lb2" in " ".join(r["argv"])
+                   for r in recs), "trim_galore did not run for Lb2"
+
+        # Second run on the SAME workspace: merge + pair_cleanup. Merge must
+        # only see the passing library, and BWA must still not run for Lb2.
+        log2 = Path(tmp) / "merge-args.log"
+        ws3, env3, proc3 = H.run_real_engine(
+            tmp, ws=ws, extra_args=args,
+            env_extra={
+                "STUB_TRIM_FILTERED_S1_REP1_LB2": "10000",
+                "STUB_ARGS_LOG": str(log2),
+            },
+            targets=("align::mergesamfiles_S1_REP1", "qc::pair_cleanup_S1_REP1"))
+        assert ws3 == ws and proc3.returncode == 0
+        assert (ws / "results/bwa/library/S1_REP1.Lb.bam").stat().st_size > 0
+        assert not (ws / "results/bwa/library/S1_REP1.Lb2.bam").exists()
+        recs2 = _args_records(log2)
+        bwa2 = [" ".join(r["argv"]) for r in recs2 if r["tool"] == "bwa"]
+        assert any("S1_REP1.Lb" in s and "S1_REP1.Lb2" not in s for s in bwa2), bwa2
+        assert not any("S1_REP1.Lb2" in s for s in bwa2), ("BWA ran for dropped Lb2", bwa2)
         merged = _read(ws / "results/bwa/merged_library/S1_REP1.mLb.sorted.bam")
         reads = [ln for ln in merged.splitlines() if ln.startswith("READ\t")]
         assert len(reads) == 4, len(reads)
         assert all("Lb_r" in ln for ln in reads), reads
         assert "Lb2_r" not in merged
+
+
+@test
+def real_engine_aligner_retained_gates_and_mutations():
+    """Explicit real-engine gate tests for all four aligner rules
+    (bwa_mem, star_align, bowtie2_align, chromap_align): retained >=
+    min_trimmed_reads runs the aligner and emits its BAM/logs; retained below
+    the threshold skips the aligner entirely (no BAM, no STAR/Bowtie2 logs, no
+    aligner tool invocation in STUB_ARGS_LOG); mutating the retained gate in
+    the shadow workflow makes the dropped aligner run and emit outputs/logs."""
+    bam_rel = "results/bwa/library/S1_REP1.Lb.bam"
+    star_logs = (
+        "results/bwa/library/log/S1_REP1.Lb.Log.final.out",
+        "results/bwa/library/log/S1_REP1.Lb.Log.out",
+        "results/bwa/library/log/S1_REP1.Lb.Log.progress.out",
+        "results/bwa/library/log/S1_REP1.Lb.SJ.out.tab",
+    )
+    bowtie_log = "results/bwa/library/log/S1_REP1.Lb.bowtie2.log"
+    all_logs = star_logs + (bowtie_log,)
+
+    def prep(root, aligner):
+        ws = H.prepare_real_engine_workspace(root)
+        raw = ws / "test/fixtures/raw"
+        H.write_fastq_gz(raw / "S1_REP1_R1.fastq.gz", ["r%d" % i for i in range(4)])
+        H.write_fastq_gz(raw / "S1_REP1_R2.fastq.gz", ["r%d" % i for i in range(4)])
+        extra = ["--arg", "aligner=" + aligner, "--arg", "min_trimmed_reads=1"]
+        refs = ws / "test/fixtures/references"
+        if aligner == "star":
+            idx = refs / "star_index"
+            idx.mkdir(parents=True, exist_ok=True)
+            extra += ["--arg", "star_index=" + str(idx)]
+        elif aligner == "bowtie2":
+            idx = refs / "bowtie2_index"
+            idx.mkdir(parents=True, exist_ok=True)
+            (idx / "genome.rev.1.bt2").write_text("idx\n", encoding="utf-8")
+            extra += ["--arg", "bowtie2_index=" + str(idx)]
+        elif aligner == "chromap":
+            idx = refs / "chromap.index"
+            idx.write_text("idx\n", encoding="utf-8")
+            extra += ["--arg", "chromap_index=" + str(idx)]
+        return ws, extra
+
+    aligners = (
+        ("bwa", "align::bwa_mem_library_Lb_S1_REP1", "bwa", ()),
+        ("star", "align::star_align_library_Lb_S1_REP1", "STAR", star_logs),
+        ("bowtie2", "align::bowtie2_align_library_Lb_S1_REP1", "bowtie2", (bowtie_log,)),
+        ("chromap", "align::chromap_align_library_Lb_S1_REP1", "chromap", ()),
+    )
+    with tempfile.TemporaryDirectory(prefix="chip-align-gates-") as tmp:
+        for aligner, rule, tool, logs in aligners:
+            # Passing threshold: explicit aligner target runs and produces the
+            # aligner-specific outputs/logs and tool invocation.
+            root_pass = Path(tmp) / ("pass-" + aligner)
+            ws, extra = prep(root_pass, aligner)
+            log_pass = root_pass / "pass-args.log"
+            H.run_real_engine(
+                root_pass, ws=ws, targets=(rule,), extra_args=extra,
+                env_extra={"STUB_ARGS_LOG": str(log_pass)})
+            assert (ws / bam_rel).stat().st_size > 0, aligner
+            for rel in logs:
+                assert (ws / rel).stat().st_size > 0, (aligner, rel)
+            recs = _args_records(log_pass)
+            assert any(r["tool"] == tool for r in recs), (
+                aligner, [r["tool"] for r in recs])
+
+            # Dropping threshold: fresh workspace, retained 0 < 1. The aligner
+            # must skip: no BAM, no STAR/Bowtie2 logs, no tool invocation
+            # (trim_galore still runs).
+            root_drop = Path(tmp) / ("drop-" + aligner)
+            ws_drop, extra_drop = prep(root_drop, aligner)
+            log_drop = root_drop / "drop-args.log"
+            drop_env = {
+                "STUB_TRIM_FILTERED_S1_REP1_LB": "4",
+                "STUB_ARGS_LOG": str(log_drop),
+            }
+            H.run_real_engine(
+                root_drop, ws=ws_drop, targets=(rule,), extra_args=extra_drop,
+                env_extra=drop_env)
+            assert _read(ws_drop / "results/trimgalore/qc/S1_REP1.Lb.retained.txt").strip() == "0"
+            assert not (ws_drop / bam_rel).exists(), (aligner, "BAM exists despite failed gate")
+            for rel in all_logs:
+                assert not (ws_drop / rel).exists(), (aligner, "log exists despite failed gate", rel)
+            recs_drop = _args_records(log_drop)
+            assert recs_drop and all(r["tool"] == "trim_galore" for r in recs_drop), (
+                aligner, [r["tool"] for r in recs_drop])
+            assert not any(r["tool"] == tool for r in recs_drop), (
+                aligner, "aligner tool invoked despite failed retained gate", recs_drop)
+
+            # Mutation: remove the retained-read threshold from this aligner's
+            # when gate (>= config.min_trimmed_reads -> >= 0). The same dropped
+            # workspace must now run the aligner and emit BAM/log/tool args.
+            mod = ws_drop / "modules" / "alignment.oxoflow"
+            text = mod.read_text(encoding="utf-8")
+            old_when = (
+                "config.aligner == '%s' && (config.skip_trimming || "
+                "regex_extract('results/trimgalore/qc/{pair_id}.{library}.retained.txt', "
+                "'^([0-9]+)$') >= config.min_trimmed_reads)" % aligner)
+            assert old_when in text, aligner
+            mod.write_text(text.replace(
+                old_when, old_when.replace(" >= config.min_trimmed_reads", " >= 0"), 1
+            ), encoding="utf-8")
+            log_mut = root_drop / "mut-args.log"
+            H.run_real_engine(
+                root_drop, ws=ws_drop, targets=(rule,), extra_args=extra_drop,
+                env_extra={
+                    "STUB_TRIM_FILTERED_S1_REP1_LB": "4",
+                    "STUB_ARGS_LOG": str(log_mut),
+                })
+            assert (ws_drop / bam_rel).stat().st_size > 0, (
+                aligner, "gate mutation did not run the aligner")
+            for rel in logs:
+                assert (ws_drop / rel).stat().st_size > 0, (
+                    aligner, "gate mutation did not emit log", rel)
+            recs_mut = _args_records(log_mut)
+            assert any(r["tool"] == tool for r in recs_mut), (
+                aligner, "gate mutation did not invoke aligner", [r["tool"] for r in recs_mut])
+
+
+@test
+def all_zero_aggregate_gate_shells_truth_tables_failclosed_and_mutations():
+    """Direct executed shell tests for peak_aggregate_gate (broad) and
+    peak_aggregate_gate_narrow: marker 0 + stale aggregate cleanup when no
+    eligible non-empty peaks remain, marker 1 when one remains, peak_status
+    filtering (status 0 ignored; invalid status and missing eligible peak fail
+    closed), skip_trimming branch, and mutations for eligibility and cleanup."""
+
+    def check_mode(plan, gate_name, mode, tmpdir):
+        ws, bin_dir, env = _setup(tmpdir)
+        rule = H.run_rule(plan, gate_name)
+        cmd = rule["command"]
+        suffix = "_peaks.broadPeak" if mode == "broad" else "_peaks.narrowPeak"
+        peaks = [p for p in rule["inputs_expanded"] if p.endswith(suffix)]
+        assert len(peaks) == 2, (mode, peaks)
+        base = "results/bwa/merged_library/macs3/%s_peak" % mode
+        qc = ws / "results/trimgalore/qc"
+        marker = qc / ("peak_aggregate_%s_status.txt" % mode)
+        stale = [
+            ws / base / "consensus/H3K4me3/H3K4me3.consensus_peaks.bed",
+            ws / base / "qc/macs3_peak.summary.txt",
+            ws / base / "qc/macs3_peak.plots.pdf",
+            ws / base / "qc/macs3_annotatePeaks.summary.txt",
+            ws / base / "qc/macs3_annotatePeaks.plots.pdf",
+            ws / base / "qc/macs3_annotatePeaks.summary_mqc.tsv",
+            ws / "results/igv" / ("%s_peak" % mode) / "igv_session.xml",
+            ws / "results/igv" / ("%s_peak" % mode) / "igv_files_orig.txt",
+            ws / "results/genome/genome.fa",
+        ]
+        s0 = Path(peaks[0]).name[:-len(suffix)]
+        s1 = Path(peaks[1]).name[:-len(suffix)]
+        for p in stale:
+            _write(p, "STALE\n")
+        for p in peaks:
+            _write(ws / p, "")
+        _write(qc / (s0 + ".peak_status.txt"), "1\n")
+        _write(qc / (s1 + ".peak_status.txt"), "1\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "0", (mode, marker.read_text())
+        for p in stale:
+            assert not p.exists(), (mode, "stale aggregate output survived", str(p))
+
+        # One eligible non-empty peak keeps status 1 and does not clean outputs.
+        _write(ws / peaks[0], "chr1\t1\t10\t0\t.\n")
+        _write(ws / peaks[1], "chr1\t1\t10\t0\t.\n")
+        _write(qc / (s0 + ".peak_status.txt"), "1\n")
+        _write(qc / (s1 + ".peak_status.txt"), "0\n")
+        sentinel = ws / base / "consensus/H3K4me3/sentinel.txt"
+        _write(sentinel, "KEEP\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "1"
+        assert sentinel.exists(), (mode, "gate cleaned outputs while eligible peaks remain")
+
+        # peak_status=0 is ignored even with a non-empty peak; the remaining
+        # eligible sample is empty, so status is 0 and cleanup runs.
+        _write(ws / peaks[0], "chr1\t1\t10\t0\t.\n")
+        _write(ws / peaks[1], "")
+        _write(qc / (s0 + ".peak_status.txt"), "0\n")
+        _write(qc / (s1 + ".peak_status.txt"), "1\n")
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "0"
+        assert not sentinel.exists(), (mode, "status-0 peak counted as eligible")
+
+        # Invalid peak status fails closed and clears a stale marker.
+        _write(ws / peaks[0], "chr1\t1\t10\t0\t.\n")
+        _write(qc / (s0 + ".peak_status.txt"), "2\n")
+        _write(marker, "STALE\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid peak status" in proc.stderr, (
+            mode, proc.returncode, proc.stderr)
+        assert not marker.exists(), (mode, "stale marker survived invalid peak status")
+
+        # Missing eligible peak file fails closed and clears a stale marker.
+        _write(qc / (s0 + ".peak_status.txt"), "1\n")
+        (ws / peaks[0]).unlink()
+        _write(marker, "STALE\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "missing eligible peak file" in proc.stderr, (
+            mode, proc.returncode, proc.stderr)
+        assert not marker.exists(), (mode, "stale marker survived missing eligible peak")
+
+        # skip_trimming branch: peak_status markers are not consulted.
+        _write(ws / peaks[0], "")
+        skip_cmd = cmd.replace(
+            'if [ "false" != "true" ]; then', 'if [ "true" != "true" ]; then', 1)
+        assert skip_cmd != cmd
+        H.run_shell(skip_cmd, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "0"
+        _write(ws / peaks[1], "chr1\t1\t10\t0\t.\n")
+        H.run_shell(skip_cmd, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "1"
+
+        # Mutation: making every peak eligible turns all-empty peaks into 1.
+        for p in peaks:
+            _write(ws / p, "")
+        mut_elig = cmd.replace('[ -s "$p" ] && ELIGIBLE=1', 'ELIGIBLE=1', 1)
+        assert mut_elig != cmd
+        H.run_shell(mut_elig, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "1", (
+            mode, "eligibility mutation was not detected")
+
+        # Mutation: removing the consensus cleanup line leaves stale outputs
+        # when status is 0.
+        _write(ws / base / "consensus/H3K4me3/sentinel.txt", "STALE\n")
+        cleanup_line = "rm -rf %s/consensus" % base
+        assert cleanup_line in cmd, (mode, cleanup_line)
+        mut_clean = cmd.replace(
+            cleanup_line, "true # mutation: skipped consensus cleanup", 1)
+        assert mut_clean != cmd
+        H.run_shell(mut_clean, ws, env, expect_rc=0)
+        assert marker.read_text(encoding="utf-8").strip() == "0"
+        assert (ws / base / "consensus/H3K4me3/sentinel.txt").exists(), (
+            mode, "cleanup mutation was not detected")
+
+    with tempfile.TemporaryDirectory(prefix="chip-gate-shell-") as tmp:
+        plan, _ = H.plan_dry_run([])
+        check_mode(plan, "peaks::peak_aggregate_gate", "broad", Path(tmp) / "broad")
+        plan_n, _ = H.plan_dry_run(["--arg", "narrow_peak=true"])
+        check_mode(plan_n, "peaks::peak_aggregate_gate_narrow", "narrow", Path(tmp) / "narrow")
+
+
+@test
+def multi_antibody_gate_shells_per_antibody_cleanup_and_mutations():
+    """Direct shell tests for peak_consensus_gate_multi*: per-antibody marker
+    and stale consensus cleanup (only the zero-peak antibody directory), broad
+    and narrow modes, status filtering, skip_trimming, and eligibility/cleanup
+    mutations."""
+    with tempfile.TemporaryDirectory(prefix="chip-multi-gate-shell-") as tmp:
+        plan, _ = H.plan_dry_run(["--profile", "multi_antibody"])
+        broad_rules = {k: 1 for k in H.rule_map(plan) if "peak_consensus_gate_multi_" in k}
+        r4 = next(k for k in broad_rules if k.endswith("H3K4me3"))
+        r27 = next(k for k in broad_rules if k.endswith("H3K27ac"))
+        cmd4 = H.run_rule(plan, r4)["command"]
+        cmd27 = H.run_rule(plan, r27)["command"]
+        ws, bin_dir, env = _setup(Path(tmp) / "broad")
+        base = ws / "results/bwa/merged_library/macs3/broad_peak"
+        qc = ws / "results/trimgalore/qc"
+        for s in ("S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"):
+            _write(qc / (s + ".peak_status.txt"), "1\n")
+        for s in ("S1_REP1", "S1_REP2"):
+            _write(base / (s + "_peaks.broadPeak"), "")
+        for s in ("S2_REP1", "S2_REP2"):
+            _write(base / (s + "_peaks.broadPeak"), "chr1\t1\t10\t0\t.\n")
+        sent4 = base / "consensus/H3K4me3/H3K4me3.consensus_peaks.bed"
+        sent27 = base / "consensus/H3K27ac/H3K27ac.consensus_peaks.bed"
+        _write(sent4, "STALE\n")
+        _write(sent27, "KEEP\n")
+        m4 = qc / "peak_consensus_broad_H3K4me3.txt"
+        m27 = qc / "peak_consensus_broad_H3K27ac.txt"
+        H.run_shell(cmd4, ws, env, expect_rc=0)
+        assert m4.read_text(encoding="utf-8").strip() == "0"
+        assert not sent4.exists(), "zero-peak antibody consensus was not cleaned"
+        assert sent27.exists(), "non-zero antibody consensus was removed"
+        H.run_shell(cmd27, ws, env, expect_rc=0)
+        assert m27.read_text(encoding="utf-8").strip() == "1"
+        assert sent27.exists(), "non-zero antibody consensus was cleaned"
+
+        # peak_status=0 ignores non-empty peaks; all-zero antibody cleans.
+        _write(qc / "S1_REP1.peak_status.txt", "0\n")
+        _write(qc / "S1_REP2.peak_status.txt", "0\n")
+        _write(base / "S1_REP1_peaks.broadPeak", "chr1\t1\t10\t0\t.\n")
+        _write(sent4, "STALE\n")
+        H.run_shell(cmd4, ws, env, expect_rc=0)
+        assert m4.read_text(encoding="utf-8").strip() == "0"
+        assert not sent4.exists()
+
+        # Invalid peak status fails closed and clears stale marker.
+        _write(qc / "S1_REP1.peak_status.txt", "bad\n")
+        _write(m4, "STALE\n")
+        proc = H.run_shell(cmd4, ws, env)
+        assert proc.returncode != 0 and "invalid peak status" in proc.stderr, proc.stderr
+        assert not m4.exists()
+
+        # skip_trimming branch: ignore invalid peak_status markers.
+        _write(base / "S1_REP1_peaks.broadPeak", "")
+        _write(base / "S1_REP2_peaks.broadPeak", "")
+        skip_cmd4 = cmd4.replace(
+            'if [ "false" != "true" ]; then', 'if [ "true" != "true" ]; then', 1)
+        assert skip_cmd4 != cmd4
+        H.run_shell(skip_cmd4, ws, env, expect_rc=0)
+        assert m4.read_text(encoding="utf-8").strip() == "0"
+
+        # Mutation eligibility: all-empty peaks become status 1.
+        _write(qc / "S1_REP1.peak_status.txt", "1\n")
+        _write(qc / "S1_REP2.peak_status.txt", "1\n")
+        _write(base / "S1_REP1_peaks.broadPeak", "")
+        _write(base / "S1_REP2_peaks.broadPeak", "")
+        mut_elig = cmd4.replace('[ -s "$p" ] && ELIGIBLE=1', 'ELIGIBLE=1', 1)
+        assert mut_elig != cmd4
+        H.run_shell(mut_elig, ws, env, expect_rc=0)
+        assert m4.read_text(encoding="utf-8").strip() == "1"
+
+        # Mutation cleanup: skip removing the antibody consensus dir.
+        _write(sent4, "STALE\n")
+        cleanup_line = 'rm -rf "results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3"'
+        assert cleanup_line in cmd4, cleanup_line
+        mut_clean = cmd4.replace(
+            cleanup_line, "true # mutation: skipped antibody cleanup", 1)
+        assert mut_clean != cmd4
+        H.run_shell(mut_clean, ws, env, expect_rc=0)
+        assert m4.read_text(encoding="utf-8").strip() == "0"
+        assert sent4.exists(), "multi antibody cleanup mutation was not detected"
+
+        # Narrow multi-antibody gates.
+        plan_n, _ = H.plan_dry_run([
+            "--profile", "multi_antibody", "--arg", "narrow_peak=true"])
+        narrow_rules = [k for k in H.rule_map(plan_n)
+                        if "peak_consensus_gate_multi_narrow_" in k]
+        r4n = next(k for k in narrow_rules if k.endswith("H3K4me3"))
+        r27n = next(k for k in narrow_rules if k.endswith("H3K27ac"))
+        cmd4n = H.run_rule(plan_n, r4n)["command"]
+        cmd27n = H.run_rule(plan_n, r27n)["command"]
+        ws_n, bin_dir_n, env_n = _setup(Path(tmp) / "narrow")
+        base_n = ws_n / "results/bwa/merged_library/macs3/narrow_peak"
+        qc_n = ws_n / "results/trimgalore/qc"
+        for s in ("S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"):
+            _write(qc_n / (s + ".peak_status.txt"), "1\n")
+        for s in ("S1_REP1", "S1_REP2"):
+            _write(base_n / (s + "_peaks.narrowPeak"), "")
+        for s in ("S2_REP1", "S2_REP2"):
+            _write(base_n / (s + "_peaks.narrowPeak"), "chr1\t1\t10\t0\t.\n")
+        sent4n = base_n / "consensus/H3K4me3/H3K4me3.consensus_peaks.bed"
+        sent27n = base_n / "consensus/H3K27ac/H3K27ac.consensus_peaks.bed"
+        _write(sent4n, "STALE\n")
+        _write(sent27n, "KEEP\n")
+        m4n = qc_n / "peak_consensus_narrow_H3K4me3.txt"
+        m27n = qc_n / "peak_consensus_narrow_H3K27ac.txt"
+        H.run_shell(cmd4n, ws_n, env_n, expect_rc=0)
+        assert m4n.read_text(encoding="utf-8").strip() == "0"
+        assert not sent4n.exists(), "narrow zero-peak antibody consensus survived"
+        assert sent27n.exists()
+        H.run_shell(cmd27n, ws_n, env_n, expect_rc=0)
+        assert m27n.read_text(encoding="utf-8").strip() == "1"
+        assert sent27n.exists()
+        _write(sent4n, "STALE\n")
+        cleanup_line_n = 'rm -rf "results/bwa/merged_library/macs3/narrow_peak/consensus/H3K4me3"'
+        assert cleanup_line_n in cmd4n, cleanup_line_n
+        mut_clean_n = cmd4n.replace(
+            cleanup_line_n, "true # mutation: skipped narrow antibody cleanup", 1)
+        H.run_shell(mut_clean_n, ws_n, env_n, expect_rc=0)
+        assert m4n.read_text(encoding="utf-8").strip() == "0"
+        assert sent4n.exists(), "narrow multi antibody cleanup mutation was not detected"
+
+
+@test
+def real_engine_all_zero_broad_stale_cleanup_and_gate_mutation():
+    """Real-engine default broad path: a normal run followed by an all-zero
+    MACS3 rerun on the same workspace completes (rc 0) like upstream: the
+    aggregate marker is 0, stale consensus/plot/annotation/IGV outputs are
+    cleaned, MultiQC/workflow summary/BAMs/FRiP succeed. Mutating the consensus
+    marker when gate from > 0 to >= 0 makes consensus run on all-zero peaks and
+    fail closed, proving the gate is what prevents the upstream-divergent
+    abort."""
+    targets = (
+        "report::multiqc",
+        "report::igv",
+        "tracks::deeptools_plotheatmap_S1_REP1",
+        "report::multiqc_workflow_summary",
+        "consensus::macs3_consensus",
+        "peaks::plot_macs3_qc",
+        "peaks::plot_homer_annotatepeaks",
+    )
+    with tempfile.TemporaryDirectory(prefix="chip-real-zero-broad-") as tmp:
+        ws, env, proc = H.run_real_engine(tmp, targets=targets)
+        assert proc.returncode == 0
+        rel = lambda p: ws / p
+        consensus_bed = rel(
+            "results/bwa/merged_library/macs3/broad_peak/consensus/"
+            "H3K4me3/H3K4me3.consensus_peaks.bed")
+        assert consensus_bed.stat().st_size > 0
+        assert rel("results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt").exists()
+        assert rel("results/igv/broad_peak/igv_session.xml").exists()
+        assert rel("results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.annotatePeaks.txt").exists()
+
+        ws2, env2, proc2 = H.run_real_engine(
+            tmp, ws=ws, targets=targets, env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert ws2 == ws and proc2.returncode == 0
+        marker = rel("results/trimgalore/qc/peak_aggregate_broad_status.txt")
+        assert marker.read_text(encoding="utf-8") == "0\n", marker.read_text()
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus").exists()
+        assert not consensus_bed.exists()
+        for gone in (
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.plots.pdf",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
+            "results/igv/broad_peak/igv_session.xml",
+            "results/igv/broad_peak/igv_files_orig.txt",
+            "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.annotatePeaks.txt",
+            "results/bwa/merged_library/macs3/broad_peak/S1_REP2_peaks.annotatePeaks.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.peak_count_mqc.tsv",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP2.peak_count_mqc.tsv",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP_mqc.tsv",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP2.FRiP_mqc.tsv",
+        ):
+            assert not rel(gone).exists(), ("stale all-zero output survived", gone)
+        for keep in (
+            "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+            "results/bwa/merged_library/S1_REP2.mLb.clN.sorted.bam",
+            "results/bwa/merged_library/C1_REP1.mLb.clN.sorted.bam",
+            "results/multiqc/broad_peak/multiqc_report.html",
+            "results/multiqc/workflow_summary_mqc.yaml",
+            "results/bwa/merged_library/deepTools/plotProfile/"
+            "S1_REP1.mLb.clN.plotHeatmap.pdf",
+        ):
+            assert rel(keep).stat().st_size > 0, ("remaining consumer failed", keep)
+        for ip in ("S1_REP1", "S1_REP2"):
+            assert _read(rel("results/trimgalore/qc/%s.peak_status.txt" % ip)).strip() == "1"
+            assert _read(rel("results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP.txt" % ip)) == "%s\t0\n" % ip
+
+        # Mutation: remove the marker > 0 skip gate from the consensus frontend.
+        cons = ws / "modules" / "consensus.oxoflow"
+        text = cons.read_text(encoding="utf-8")
+        old_when = (
+            'when = "!config.multi_antibody && !config.narrow_peak && '
+            '!config.skip_consensus_peaks && (config.multiple_groups || '
+            "config.replicates_exist) && regex_extract('results/trimgalore/qc/"
+            "peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0\""
+        )
+        assert old_when in text
+        cons.write_text(text.replace(
+            old_when, old_when.replace(" > 0\"", " >= 0\""), 1), encoding="utf-8")
+        try:
+            H.run_real_engine(
+                tmp, ws=ws, targets=targets,
+                env_extra={"STUB_MACS3_EMPTY": "1"})
+        except AssertionError as exc:
+            msg = str(exc)
+            assert "macs3_consensus" in msg or "consensus::" in msg, msg[-2500:]
+        else:
+            raise AssertionError(
+                "all-zero consensus gate mutation did not fail the run")
+
+
+@test
+def real_engine_all_zero_narrow():
+    """Real-engine narrow_peak all-zero run completes like upstream: narrow
+    aggregate marker 0, narrow consensus/plot/IGV outputs absent, MultiQC/BAMs/
+    FRiP still succeed, and the broad chain stays inactive. Mutating the
+    narrow consensus frontend marker gate makes the all-zero run fail closed."""
+    targets = (
+        "report::multiqc_narrow",
+        "report::igv_narrow",
+        "peaks::plot_macs3_qc_narrow",
+        "peaks::plot_homer_annotatepeaks_narrow",
+        "consensus::macs3_consensus_narrow",
+    )
+    with tempfile.TemporaryDirectory(prefix="chip-real-zero-narrow-") as tmp:
+        ws, env, proc = H.run_real_engine(
+            tmp, targets=targets,
+            extra_args=["--arg", "narrow_peak=true"],
+            env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert proc.returncode == 0
+        rel = lambda p: ws / p
+        marker = rel("results/trimgalore/qc/peak_aggregate_narrow_status.txt")
+        assert marker.read_text(encoding="utf-8") == "0\n", marker.read_text()
+        assert not rel("results/bwa/merged_library/macs3/narrow_peak/consensus").exists()
+        for gone in (
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.summary.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.plots.pdf",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
+            "results/igv/narrow_peak/igv_session.xml",
+            "results/igv/narrow_peak/igv_files_orig.txt",
+        ):
+            assert not rel(gone).exists(), ("narrow all-zero output survived", gone)
+        for keep in (
+            "results/multiqc/narrow_peak/multiqc_report.html",
+            "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+        ):
+            assert rel(keep).stat().st_size > 0, ("narrow remaining consumer failed", keep)
+        assert _read(rel("results/bwa/merged_library/macs3/narrow_peak/qc/S1_REP1.FRiP.txt")) == "S1_REP1\t0\n"
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus").exists()
+
+        # Mutation: remove the narrow marker > 0 skip gate; consensus runs on
+        # all-zero peaks and fails closed.
+        cons = ws / "modules" / "consensus.oxoflow"
+        text = cons.read_text(encoding="utf-8")
+        old_when = (
+            'when = "!config.multi_antibody && config.narrow_peak && '
+            '!config.skip_consensus_peaks && (config.multiple_groups || '
+            "config.replicates_exist) && regex_extract('results/trimgalore/qc/"
+            "peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0\""
+        )
+        assert old_when in text
+        cons.write_text(text.replace(
+            old_when, old_when.replace(" > 0\"", " >= 0\""), 1), encoding="utf-8")
+        try:
+            H.run_real_engine(
+                tmp, ws=ws, targets=targets,
+                extra_args=["--arg", "narrow_peak=true"],
+                env_extra={"STUB_MACS3_EMPTY": "1"})
+        except AssertionError as exc:
+            msg = str(exc)
+            assert "macs3_consensus_narrow" in msg or "consensus::" in msg, msg[-2500:]
+        else:
+            raise AssertionError(
+                "narrow all-zero consensus gate mutation did not fail the run")
+
+
+@test
+def real_engine_all_zero_multi_partial_and_stale_rerun():
+    """Real-engine multi-antibody mode: partial all-zero (one antibody has no
+    non-empty peaks) keeps the surviving antibody's consensus/featureCounts/IGV
+    while cleaning only the zero-peak antibody; a following all-zero rerun on
+    the same workspace completes, cleans the remaining stale consensus/plot/IGV
+    outputs, and mutating the per-antibody consensus marker gate makes the
+    all-zero frontend run and fail closed."""
+    targets = (
+        "report::multiqc_multi",
+        "report::igv_multi",
+        "peaks::plot_macs3_qc",
+        "peaks::plot_homer_annotatepeaks",
+        "consensus::macs3_consensus_multi_H3K4me3",
+        "consensus::macs3_consensus_multi_H3K27ac",
+    )
+    extra_args = ["--profile", "multi_antibody"]
+    with tempfile.TemporaryDirectory(prefix="chip-real-zero-multi-") as tmp:
+        ws, env, proc = H.run_real_engine(
+            tmp, targets=targets, extra_args=extra_args,
+            env_extra={
+                "STUB_MACS3_EMPTY_S1_REP1": "1",
+                "STUB_MACS3_EMPTY_S1_REP2": "1",
+            })
+        assert proc.returncode == 0
+        rel = lambda p: ws / p
+        qc = rel("results/trimgalore/qc")
+        assert _read(qc / "peak_aggregate_broad_status.txt").strip() == "1"
+        assert _read(qc / "peak_consensus_broad_H3K4me3.txt").strip() == "0"
+        assert _read(qc / "peak_consensus_broad_H3K27ac.txt").strip() == "1"
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3").exists()
+        h27 = "results/bwa/merged_library/macs3/broad_peak/consensus/H3K27ac/"
+        assert rel(h27 + "H3K27ac.consensus_peaks.bed").stat().st_size > 0
+        assert rel(h27 + "H3K27ac.consensus_peaks.featureCounts.txt").stat().st_size > 0
+        assert not rel(h27.replace("H3K27ac/", "H3K4me3/") + "H3K4me3.consensus_peaks.featureCounts.txt").exists()
+        igv_files = _read(rel("results/igv/broad_peak/igv_files_orig.txt"))
+        assert "consensus/H3K27ac/H3K27ac.consensus_peaks.bed" in igv_files, igv_files
+        assert "consensus/H3K4me3/H3K4me3.consensus_peaks.bed" not in igv_files, igv_files
+        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"))
+        assert rel("results/multiqc/broad_peak/multiqc_report.html").stat().st_size > 0
+        # Plots use the surviving H3K27ac peaks during the partial run and are
+        # stale-cleaned once all antibodies drop to zero.
+        assert rel("results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt").stat().st_size > 0
+        assert rel("results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt").stat().st_size > 0
+
+        # All-zero rerun on the same workspace: global + per-antibody markers
+        # are 0; the surviving H3K27ac consensus is cleaned too, and MultiQC/
+        # BAMs still succeed.
+        ws2, env2, proc2 = H.run_real_engine(
+            tmp, ws=ws, targets=targets, extra_args=extra_args,
+            env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert ws2 == ws and proc2.returncode == 0
+        for name in ("peak_aggregate_broad_status.txt",
+                     "peak_consensus_broad_H3K4me3.txt",
+                     "peak_consensus_broad_H3K27ac.txt"):
+            assert _read(qc / name).strip() == "0", (name, _read(qc / name))
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus").exists()
+        for gone in (
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.plots.pdf",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf",
+            "results/igv/broad_peak/igv_session.xml",
+            "results/igv/broad_peak/igv_files_orig.txt",
+        ):
+            assert not rel(gone).exists(), ("multi all-zero stale output survived", gone)
+        for keep in (
+            "results/multiqc/broad_peak/multiqc_report.html",
+            "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+            "results/bwa/merged_library/S2_REP1.mLb.clN.sorted.bam",
+        ):
+            assert rel(keep).stat().st_size > 0, ("multi remaining consumer failed", keep)
+
+        # Mutation: remove per-antibody marker > 0 gate; consensus runs on
+        # all-zero peaks and fails closed.
+        cons = ws / "modules" / "consensus_multi.oxoflow"
+        text = cons.read_text(encoding="utf-8")
+        old_when = (
+            'when = "config.multi_antibody && !config.narrow_peak && '
+            '!config.skip_consensus_peaks && (config.multiple_groups || '
+            "config.replicates_exist) && regex_extract('results/trimgalore/qc/"
+            "peak_consensus_broad_{antibody}.txt', '^([0-9]+)$') > 0\""
+        )
+        assert old_when in text
+        cons.write_text(text.replace(
+            old_when, old_when.replace(" > 0\"", " >= 0\""), 1), encoding="utf-8")
+        try:
+            H.run_real_engine(
+                tmp, ws=ws, targets=targets, extra_args=extra_args,
+                env_extra={"STUB_MACS3_EMPTY": "1"})
+        except AssertionError as exc:
+            msg = str(exc)
+            assert "macs3_consensus" in msg or "consensus::" in msg, msg[-2500:]
+        else:
+            raise AssertionError(
+                "multi all-zero consensus gate mutation did not fail the run")
 
 
 @test
@@ -1293,10 +1990,18 @@ def docs_and_metadata_audit_claims_guard():
         "read_length` default",
         "deseq2_vst` and unported upstream parameters",
         "test_audit_fixes.py",
+        "all-zero-peak broad, narrow or multi-antibody run completes",
+        "peak_aggregate_gate",
+        "peak_consensus_gate_multi",
+        "non-negative integer",
+        "tracks::khmer",
+        "report::multiqc_workflow_summary",
     ):
         assert needle in readme, ("README missing audit statement: %r" % needle)
+    assert "if every IP sample has zero peaks, the aggregate plot rules fail closed" not in readme
+    assert "Picard reference rules" not in readme
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
-    assert meta.get("rule_count") == 89, meta.get("rule_count")
+    assert meta.get("rule_count") == 93, meta.get("rule_count")
     assert meta.get("installation", {}).get("engine") == "oxo-flow >= 0.38.1"
     ci = (H.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "0.38.1" in ci and "381e45a3522f63b3a999715e6068f667c67d0e2dbe248d50b6c10425a9958e04" in ci

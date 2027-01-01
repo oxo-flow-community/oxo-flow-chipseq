@@ -200,7 +200,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/trimgalore/qc
 rm -f {output[0]} {output[1]}
 THRESH="{config.min_trimmed_reads}"
-printf '%s' "$THRESH" | grep -Eq '^[0-9]+([.][0-9]+)?$' || { echo "[chipseq] trim_filter: invalid min_trimmed_reads '$THRESH'" >&2; exit 1; }
+printf '%s' "$THRESH" | grep -Eq '^[0-9]+$' || { echo "[chipseq] trim_filter: invalid min_trimmed_reads '$THRESH' (must be a non-negative integer)" >&2; exit 1; }
 LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
 : > "$SCRATCH/passing.txt"
 for lib in $(printf '%s' "$LIBS" | awk '{for(i=1;i<=NF;i++) print $i}' | sort); do

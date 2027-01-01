@@ -559,7 +559,6 @@ def clean_tree_optional_semantics_mutation():
         macs3_block = text.split('name = "macs3_callpeak"', 1)[1].split("[[rules]]", 1)[0]
         assert "optional = true" in macs3_block
         opt_text = text
-        peaks.write_text(opt_text, encoding="utf-8")
         proc = H.subprocess.run(
             [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
             cwd=shadow, capture_output=True, text=True, timeout=180,
@@ -634,7 +633,7 @@ def static_contracts():
         for env_rel in re.findall(r'^conda\s*=\s*"([^"]+)"', text, re.M):
             assert (H.ROOT / env_rel).exists(), (mod.name, env_rel)
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
-    assert meta["rule_count"] == rule_count == 89, (meta["rule_count"], rule_count)
+    assert meta["rule_count"] == rule_count == 93, (meta["rule_count"], rule_count)
     assert meta["installation"]["engine"] == "oxo-flow >= 0.38.1"
     # every declared env spec exists and pins every non-pip dependency
     for spec in sorted((H.ROOT / "envs").glob("*.yaml")):
