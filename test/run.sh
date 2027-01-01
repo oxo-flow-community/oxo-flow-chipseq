@@ -142,6 +142,7 @@ echo "==> plan matrix + executed stub shell tests"
 OXO="$OXO" python3 test/test_plans.py
 OXO="$OXO" python3 test/test_shells.py
 OXO="$OXO" python3 test/test_review_fixes.py
+OXO="$OXO" python3 test/test_audit_fixes.py
 python3 test/test_deseq2_r.py
 
 echo "==> igv script writes its sidecar beside the session, not in cwd"

@@ -73,9 +73,19 @@ raw_dir = "test/fixtures/raw"
 metadata_file = "test/fixtures/samples.tsv"
 
 # MACS3 genome size. Empty string = derive from read length via khmer
-# (faithful to the upstream default).
+# (upstream default; see read_length below).
 macs_gsize = ""
-read_length = 75
+# Read length used by khmer when macs_gsize is empty. Upstream defaults
+# read_length to null and fails fast when both read_length and macs_gsize are
+# unset; this port ships 100 (matching the shipped 100 bp fixtures) and
+# validates the value fail-closed in the khmer shell before unique-kmers.py.
+read_length = 100
+
+# Upstream TrimGalore post-trimming read-count filter (workflow hardcodes
+# 10000). Libraries with fewer retained reads after trimming are dropped from
+# alignment and all downstream steps; TrimGalore/FASTQC still run. Configurable
+# here so fixtures and real runs share the upstream default 10000.
+min_trimmed_reads = 10000
 
 # Sample metadata. pair_ids MUST be kept in sync with [[pairs]] (the oxo-flow
 # analogue of the nf-core samplesheet meta.id column). ip_ids lists the samples
@@ -143,6 +153,9 @@ broad_cutoff = 0.1
 macs_fdr = 0
 macs_pvalue = 0
 save_macs_pileup = false
+# DESeq2 QC transform: upstream default true emits `--vst TRUE`; false uses the
+# DESeq2 rlog transform (see scripts/deseq2_qc.r).
+deseq2_vst = true
 # Upstream-schema parameter (default 200); no-op in this paired-end-only port
 # (upstream uses it only to extend single-end reads). Echoed only in the
 # MultiQC Workflow Summary.

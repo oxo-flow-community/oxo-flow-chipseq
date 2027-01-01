@@ -12,8 +12,10 @@ empty input. This generator emits, deterministically:
   references/chrom.sizes    UCSC chrom.sizes
   references/gene.bed       one annotated 'gene' region per peak
   raw/<SAMPLE>_R{1,2}.fastq.gz  8 samples (S1_REP1/2, S2_REP1/2,
-                            C1_REP1/2, C2_REP1/2) x 5000 paired 100bp
-                            reads, ~200bp inserts, 0.5% errors, ~25%
+                            C1_REP1/2, C2_REP1/2) x 5600 paired 100bp
+                            reads (~10,400 paired-end reads per sample,
+                            above the upstream 10,000 min_trimmed_reads
+                            filter), ~200bp inserts, 0.5% errors, ~25%
                             PCR-duplicated pairs at 2-7x total
                             multiplicity (consecutive levels — preseq
                             needs a gap-free histogram)
@@ -39,7 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RAW = os.path.join(HERE, "raw")
 REF = os.path.join(HERE, "references")
 READ_LEN = 100
-PAIRS_PER_SAMPLE = 5000
+PAIRS_PER_SAMPLE = 5600
 SEED = 13
 
 CHR1_LEN = 20000
@@ -141,7 +143,7 @@ def main():
     for name in SAMPLES:
         is_chip = name.startswith(("S1", "S2"))
         write_sample(name, genomes, is_chip, random.Random(SEED + len(name)))
-    print("chipseq fixtures regenerated: 20kb/10kb genome, 8 samples x 5000 pairs, 6 peaks")
+    print("chipseq fixtures regenerated: 20kb/10kb genome, 8 samples x 5600 pairs, 6 peaks")
     print("next: rebuild the BWA index (see docstring)")
 
 

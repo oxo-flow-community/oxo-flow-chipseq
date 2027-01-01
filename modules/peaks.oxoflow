@@ -23,6 +23,47 @@ name = "chipseq-peaks"
 version = "2.1.0"
 description = "MACS3 peak calling (broad or narrow), FRiP scores, HOMER annotation and peak QC plots"
 
+# Per-IP sample gate mirroring the upstream channel join of IP and control
+# samples after the TrimGalore read-count filter: a pair enters peak calling
+# only when BOTH the IP and its control survived min_trimmed_reads. The status
+# marker combines qc::trim_filter's per-pair 0/1 markers; downstream peak
+# rules gate their runtime `when` on it and shells filter aggregate inputs with
+# it. Skipped under skip_trimming (upstream skips the filter entirely).
+[[rules]]
+name = "peak_input_gate"
+description = "Combine IP and control TrimGalore filter status into a peak-input gate (upstream ch_ip_control_bam join)"
+input = [
+    "results/trimgalore/qc/{pair_id}.status.txt",
+    "results/trimgalore/qc/{control}.status.txt",
+]
+output = ["results/trimgalore/qc/{pair_id}.peak_status.txt"]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/peak_input_gate.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+for f in {input[0]} {input[1]}; do
+    [ -s "$f" ] || { echo "[chipseq] peak_input_gate: missing trim-filter status $f" >&2; exit 1; }
+    v=$(cat "$f")
+    case "$v" in 0|1) ;; *) echo "[chipseq] peak_input_gate: invalid trim-filter status '$v' in $f" >&2; exit 1 ;; esac
+done
+if [ "$(cat {input[0]})" = "1" ] && [ "$(cat {input[1]})" = "1" ]; then
+    echo 1 > "$SCRATCH/status.txt"
+else
+    echo 0 > "$SCRATCH/status.txt"
+fi
+mv "$SCRATCH/status.txt" {output[0]}
+"""
+when = "!config.skip_trimming && wildcard.control != ''"
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
 [[rules]]
 name = "macs3_callpeak"
 description = "MACS3 broad peak calling for IP samples (nf-core/macs3/callpeak)"
@@ -44,8 +85,16 @@ GSIZE=$( [ -n "{config.macs_gsize}" ] && echo {config.macs_gsize} || cat results
 [ -n "$GSIZE" ] && printf '%s' "$GSIZE" | grep -Eq '^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' || { echo "[chipseq] macs3_callpeak: invalid genome size '$GSIZE'" >&2; exit 1; }
 PEAK_ARGS="--keep-dup all --broad --broad-cutoff {config.broad_cutoff}"
 [ {config.save_macs_pileup} = true ] && PEAK_ARGS="$PEAK_ARGS --bdg --SPMR"
-[ {config.macs_fdr} -gt 0 ] 2>/dev/null && PEAK_ARGS="$PEAK_ARGS --qvalue {config.macs_fdr}"
-[ {config.macs_pvalue} -gt 0 ] 2>/dev/null && PEAK_ARGS="$PEAK_ARGS --pvalue {config.macs_pvalue}"
+FDR="{config.macs_fdr}"
+if [ -n "$FDR" ] && [ "$FDR" != "false" ]; then
+    printf '%s' "$FDR" | grep -Eq '^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' || { echo "[chipseq] macs3_callpeak: invalid macs_fdr '$FDR'" >&2; exit 1; }
+    awk -v x="$FDR" 'BEGIN { exit !(x + 0 != 0) }' && PEAK_ARGS="$PEAK_ARGS --qvalue $FDR"
+fi
+PVAL="{config.macs_pvalue}"
+if [ -n "$PVAL" ] && [ "$PVAL" != "false" ]; then
+    printf '%s' "$PVAL" | grep -Eq '^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' || { echo "[chipseq] macs3_callpeak: invalid macs_pvalue '$PVAL'" >&2; exit 1; }
+    awk -v x="$PVAL" 'BEGIN { exit !(x + 0 != 0) }' && PEAK_ARGS="$PEAK_ARGS --pvalue $PVAL"
+fi
 # Upstream MACS3_CALLPEAK defaults to BAMPE for paired-end data and overrides
 # it to BAM when aligner == 'chromap' (conf/modules.config ext.args).
 FORMAT="BAMPE"
@@ -53,7 +102,11 @@ FORMAT="BAMPE"
 mkdir -p results/bwa/merged_library/macs3/broad_peak
 rm -f results/bwa/merged_library/macs3/broad_peak/{pair_id}_treat_pileup.bdg results/bwa/merged_library/macs3/broad_peak/{pair_id}_control_lambda.bdg
 macs3 callpeak $PEAK_ARGS --outdir "$SCRATCH" --gsize $GSIZE --format $FORMAT --name {pair_id} --treatment {input[0]} --control {input[1]}
-[ -s "$SCRATCH/{pair_id}_peaks.broadPeak" ] || { echo "[chipseq] macs3_callpeak did not produce {pair_id}_peaks.broadPeak" >&2; exit 1; }
+# Upstream filters `peaks.size() > 0` after MACS3 and continues the run for
+# zero-peak IP samples. An empty peak/summit file is therefore a valid MACS3
+# output in this port (upstream never aborts the pipeline on it); the .xls
+# summary still has to be non-empty.
+[ -f "$SCRATCH/{pair_id}_peaks.broadPeak" ] || { echo "[chipseq] macs3_callpeak did not produce {pair_id}_peaks.broadPeak" >&2; exit 1; }
 [ -s "$SCRATCH/{pair_id}_peaks.xls" ] || { echo "[chipseq] macs3_callpeak did not produce {pair_id}_peaks.xls" >&2; exit 1; }
 # Publish the --bdg --SPMR pileups (upstream save_macs_pileup branch); the
 # files exist only when save_macs_pileup is true. Any stale pileups from a
@@ -66,8 +119,8 @@ if [ {config.save_macs_pileup} = true ]; then
 fi
 mv "$SCRATCH/{pair_id}_peaks.broadPeak" "$SCRATCH/{pair_id}_peaks.xls" results/bwa/merged_library/macs3/broad_peak/
 """
-when = "!config.narrow_peak && wildcard.control != ''"
-depends_on = ["tracks::khmer", "filter::flagstat_filter"]
+when = "!config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)"
+depends_on = ["tracks::khmer", "filter::flagstat_filter", "peak_input_gate"]
 
 [rules.resources]
 threads = 6
@@ -101,8 +154,16 @@ GSIZE=$( [ -n "{config.macs_gsize}" ] && echo {config.macs_gsize} || cat results
 # module's optional `*.bed` output).
 PEAK_ARGS="--keep-dup all"
 [ {config.save_macs_pileup} = true ] && PEAK_ARGS="$PEAK_ARGS --bdg --SPMR"
-[ {config.macs_fdr} -gt 0 ] 2>/dev/null && PEAK_ARGS="$PEAK_ARGS --qvalue {config.macs_fdr}"
-[ {config.macs_pvalue} -gt 0 ] 2>/dev/null && PEAK_ARGS="$PEAK_ARGS --pvalue {config.macs_pvalue}"
+FDR="{config.macs_fdr}"
+if [ -n "$FDR" ] && [ "$FDR" != "false" ]; then
+    printf '%s' "$FDR" | grep -Eq '^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' || { echo "[chipseq] macs3_callpeak_narrow: invalid macs_fdr '$FDR'" >&2; exit 1; }
+    awk -v x="$FDR" 'BEGIN { exit !(x + 0 != 0) }' && PEAK_ARGS="$PEAK_ARGS --qvalue $FDR"
+fi
+PVAL="{config.macs_pvalue}"
+if [ -n "$PVAL" ] && [ "$PVAL" != "false" ]; then
+    printf '%s' "$PVAL" | grep -Eq '^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$' || { echo "[chipseq] macs3_callpeak_narrow: invalid macs_pvalue '$PVAL'" >&2; exit 1; }
+    awk -v x="$PVAL" 'BEGIN { exit !(x + 0 != 0) }' && PEAK_ARGS="$PEAK_ARGS --pvalue $PVAL"
+fi
 # Upstream MACS3_CALLPEAK defaults to BAMPE for paired-end data and overrides
 # it to BAM when aligner == 'chromap' (conf/modules.config ext.args).
 FORMAT="BAMPE"
@@ -110,9 +171,9 @@ FORMAT="BAMPE"
 mkdir -p results/bwa/merged_library/macs3/narrow_peak
 rm -f results/bwa/merged_library/macs3/narrow_peak/{pair_id}_treat_pileup.bdg results/bwa/merged_library/macs3/narrow_peak/{pair_id}_control_lambda.bdg
 macs3 callpeak $PEAK_ARGS --outdir "$SCRATCH" --gsize $GSIZE --format $FORMAT --name {pair_id} --treatment {input[0]} --control {input[1]}
-for f in {pair_id}_peaks.narrowPeak {pair_id}_peaks.xls {pair_id}_summits.bed; do
-    [ -s "$SCRATCH/$f" ] || { echo "[chipseq] macs3_callpeak_narrow did not produce $f" >&2; exit 1; }
-done
+[ -f "$SCRATCH/{pair_id}_peaks.narrowPeak" ] || { echo "[chipseq] macs3_callpeak_narrow did not produce {pair_id}_peaks.narrowPeak" >&2; exit 1; }
+[ -f "$SCRATCH/{pair_id}_summits.bed" ] || { echo "[chipseq] macs3_callpeak_narrow did not produce {pair_id}_summits.bed" >&2; exit 1; }
+[ -s "$SCRATCH/{pair_id}_peaks.xls" ] || { echo "[chipseq] macs3_callpeak_narrow did not produce {pair_id}_peaks.xls" >&2; exit 1; }
 if [ {config.save_macs_pileup} = true ]; then
     for f in {pair_id}_treat_pileup.bdg {pair_id}_control_lambda.bdg; do
         [ -s "$SCRATCH/$f" ] || { echo "[chipseq] macs3_callpeak_narrow did not produce $f" >&2; exit 1; }
@@ -121,8 +182,8 @@ if [ {config.save_macs_pileup} = true ]; then
 fi
 mv "$SCRATCH/{pair_id}_peaks.narrowPeak" "$SCRATCH/{pair_id}_peaks.xls" "$SCRATCH/{pair_id}_summits.bed" results/bwa/merged_library/macs3/narrow_peak/
 """
-when = "config.narrow_peak && wildcard.control != ''"
-depends_on = ["tracks::khmer", "filter::flagstat_filter"]
+when = "config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)"
+depends_on = ["tracks::khmer", "filter::flagstat_filter", "peak_input_gate"]
 
 [rules.resources]
 threads = 6
@@ -147,6 +208,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/macs3/broad_peak/qc
 rm -f {output[0]}
+[ -e "{input[2]}" ] || { echo "[chipseq] frip_score: missing peak file {input[2]}" >&2; exit 1; }
 if [ -s "{input[2]}" ]; then
     if ! READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}'); then
         echo "[chipseq] frip_score: intersectBed failed for {input[0]} and {input[2]}" >&2
@@ -163,12 +225,14 @@ if ! MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary"
 fi
 printf '%s' "$MAPPED" | grep -Eq '^[0-9]+$' || { echo "[chipseq] frip_score: invalid mapped-read count '$MAPPED'" >&2; exit 1; }
 [ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score found no mapped reads" >&2; exit 1; }
-awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { printf "%s\\t%.10f\\n", ip, a/m }' > "$SCRATCH/frip.txt"
+# Upstream FRIP_SCORE prints the awk default numeric formatting (not a fixed
+# ten-decimal printf); keep the same representation so published FRiP.txt values match.
+awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { print ip, a/m }' > "$SCRATCH/frip.txt"
 [ -s "$SCRATCH/frip.txt" ] || { echo "[chipseq] frip_score produced an empty FRiP score" >&2; exit 1; }
 mv "$SCRATCH/frip.txt" {output[0]}
 """
-when = "!config.narrow_peak && wildcard.control != ''"
-depends_on = ["filter::flagstat_filter", "macs3_callpeak"]
+when = "!config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)"
+depends_on = ["filter::flagstat_filter", "macs3_callpeak", "peak_input_gate"]
 
 [rules.resources]
 threads = 1
@@ -193,6 +257,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/qc
 rm -f {output[0]}
+[ -e "{input[2]}" ] || { echo "[chipseq] frip_score_narrow: missing peak file {input[2]}" >&2; exit 1; }
 if [ -s "{input[2]}" ]; then
     if ! READS_IN_PEAKS=$(intersectBed -a {input[0]} -b {input[2]} -bed -c -f 0.20 | awk -F '\\t' '{sum += $NF} END {print sum}'); then
         echo "[chipseq] frip_score_narrow: intersectBed failed for {input[0]} and {input[2]}" >&2
@@ -209,12 +274,12 @@ if ! MAPPED=$(samtools flagstat {input[0]} | grep 'mapped (' | grep -v "primary"
 fi
 printf '%s' "$MAPPED" | grep -Eq '^[0-9]+$' || { echo "[chipseq] frip_score_narrow: invalid mapped-read count '$MAPPED'" >&2; exit 1; }
 [ "$MAPPED" -gt 0 ] || { echo "[chipseq] frip_score_narrow found no mapped reads" >&2; exit 1; }
-awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { printf "%s\\t%.10f\\n", ip, a/m }' > "$SCRATCH/frip.txt"
+awk -v ip="{pair_id}" -v a="$READS_IN_PEAKS" -v m="$MAPPED" -v OFS='\\t' 'BEGIN { print ip, a/m }' > "$SCRATCH/frip.txt"
 [ -s "$SCRATCH/frip.txt" ] || { echo "[chipseq] frip_score_narrow produced an empty FRiP score" >&2; exit 1; }
 mv "$SCRATCH/frip.txt" {output[0]}
 """
-when = "config.narrow_peak && wildcard.control != ''"
-depends_on = ["filter::flagstat_filter", "macs3_callpeak_narrow"]
+when = "config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)"
+depends_on = ["filter::flagstat_filter", "macs3_callpeak_narrow", "peak_input_gate"]
 
 [rules.resources]
 threads = 1
@@ -249,8 +314,8 @@ cat assets/multiqc/frip_score_header.txt {input[1]} > "$SCRATCH/frip.tsv"
 mv "$SCRATCH/peak_count.tsv" {output[0]}
 mv "$SCRATCH/frip.tsv" {output[1]}
 """
-when = "!config.narrow_peak && wildcard.control != ''"
-depends_on = ["frip_score", "macs3_callpeak"]
+when = "!config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1) && file_size('results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak') > 0"
+depends_on = ["frip_score", "macs3_callpeak", "peak_input_gate"]
 
 [rules.resources]
 threads = 1
@@ -286,8 +351,8 @@ cat assets/multiqc/frip_score_header.txt {input[1]} > "$SCRATCH/frip.tsv"
 mv "$SCRATCH/peak_count.tsv" {output[0]}
 mv "$SCRATCH/frip.tsv" {output[1]}
 """
-when = "config.narrow_peak && wildcard.control != ''"
-depends_on = ["frip_score_narrow", "macs3_callpeak_narrow"]
+when = "config.narrow_peak && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1) && file_size('results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak') > 0"
+depends_on = ["frip_score_narrow", "macs3_callpeak_narrow", "peak_input_gate"]
 
 [rules.resources]
 threads = 1
@@ -316,8 +381,8 @@ annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads}
 [ -s "$SCRATCH/annotatePeaks.txt" ] || { echo "[chipseq] homer_annotatepeaks produced an empty annotation" >&2; exit 1; }
 mv "$SCRATCH/annotatePeaks.txt" {output[0]}
 """
-when = "!config.narrow_peak && !config.skip_peak_annotation && wildcard.control != ''"
-depends_on = ["macs3_callpeak"]
+when = "!config.narrow_peak && !config.skip_peak_annotation && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1) && file_size('results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak') > 0"
+depends_on = ["macs3_callpeak", "peak_input_gate"]
 
 [rules.resources]
 threads = 6
@@ -346,8 +411,8 @@ annotatePeaks.pl {input[0]} {config.fasta} -gid -gtf {config.gtf} -cpu {threads}
 [ -s "$SCRATCH/annotatePeaks.txt" ] || { echo "[chipseq] homer_annotatepeaks_narrow produced an empty annotation" >&2; exit 1; }
 mv "$SCRATCH/annotatePeaks.txt" {output[0]}
 """
-when = "config.narrow_peak && !config.skip_peak_annotation && wildcard.control != ''"
-depends_on = ["macs3_callpeak_narrow"]
+when = "config.narrow_peak && !config.skip_peak_annotation && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1) && file_size('results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak') > 0"
+depends_on = ["macs3_callpeak_narrow", "peak_input_gate"]
 
 [rules.resources]
 threads = 6
@@ -370,7 +435,26 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/plot_macs3_qc.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/broad_peak/qc
 rm -f {output[0]} {output[1]}
-Rscript scripts/plot_macs3_qc.r -i $(echo {input} | tr ' ' ',') -s $(echo {input} | tr ' ' ',' | sed 's/_peaks.broadPeak//g') -o "$SCRATCH" -p macs3_peak
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    s=${base%_peaks.broadPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${s}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] plot_macs3_qc: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] plot_macs3_qc: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] plot_macs3_qc: missing peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] plot_macs3_qc: no non-empty IP peak files remain after filtering" >&2; exit 1; }
+PEAK_LIST=$(printf '%s\\n' "$PEAKS" | paste -sd, -)
+SAMPLE_LIST=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks.broadPeak$||' | paste -sd, -)
+Rscript scripts/plot_macs3_qc.r -i "$PEAK_LIST" -s "$SAMPLE_LIST" -o "$SCRATCH" -p macs3_peak
 for f in macs3_peak.summary.txt macs3_peak.plots.pdf; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] plot_macs3_qc did not produce $f" >&2; exit 1; }
 done
@@ -406,7 +490,26 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/plot_macs3_qc_narrow.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/qc
 rm -f {output[0]} {output[1]}
-Rscript scripts/plot_macs3_qc.r -i $(echo {input} | tr ' ' ',') -s $(echo {input} | tr ' ' ',' | sed 's/_peaks.narrowPeak//g') -o "$SCRATCH" -p macs3_peak
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    s=${base%_peaks.narrowPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${s}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] plot_macs3_qc_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] plot_macs3_qc_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] plot_macs3_qc_narrow: missing peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] plot_macs3_qc_narrow: no non-empty IP peak files remain after filtering" >&2; exit 1; }
+PEAK_LIST=$(printf '%s\\n' "$PEAKS" | paste -sd, -)
+SAMPLE_LIST=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks.narrowPeak$||' | paste -sd, -)
+Rscript scripts/plot_macs3_qc.r -i "$PEAK_LIST" -s "$SAMPLE_LIST" -o "$SCRATCH" -p macs3_peak
 for f in macs3_peak.summary.txt macs3_peak.plots.pdf; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] plot_macs3_qc_narrow did not produce $f" >&2; exit 1; }
 done
@@ -440,9 +543,28 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/plot_homer_annotatepeaks.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/broad_peak/qc
 rm -f {output[0]} {output[1]} {output[2]}
-ANNOS=$(echo {input} | tr ' ' '\\n' | grep 'annotatePeaks.txt$' | tr '\\n' ' ')
-[ -n "$ANNOS" ] || { echo "[chipseq] plot_homer_annotatepeaks received no HOMER annotations" >&2; exit 1; }
-Rscript scripts/plot_homer_annotatepeaks.r -i $(echo $ANNOS | tr ' ' ',') -s $(echo $ANNOS | tr ' ' ',' | sed 's/_peaks.annotatePeaks.txt//g') -p macs3_annotatePeaks -o "$SCRATCH"
+ANNOS=""
+for a in $(echo {input} | tr ' ' '\\n' | grep 'annotatePeaks.txt$'); do
+    base=${a##*/}
+    s=${base%_peaks.annotatePeaks.txt}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${s}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] plot_homer_annotatepeaks: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] plot_homer_annotatepeaks: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    peak="results/bwa/merged_library/macs3/broad_peak/${s}_peaks.broadPeak"
+    [ -e "$peak" ] || { echo "[chipseq] plot_homer_annotatepeaks: missing peak file $peak" >&2; exit 1; }
+    [ -s "$peak" ] || continue
+    [ -s "$a" ] || { echo "[chipseq] plot_homer_annotatepeaks: missing HOMER annotation for eligible sample $s: $a" >&2; exit 1; }
+    ANNOS="$ANNOS $a"
+done
+ANNOS=$(printf '%s' "$ANNOS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$ANNOS" ] || { echo "[chipseq] plot_homer_annotatepeaks received no HOMER annotations after filtering" >&2; exit 1; }
+ANNO_LIST=$(printf '%s\\n' "$ANNOS" | paste -sd, -)
+SAMPLE_LIST=$(printf '%s\\n' "$ANNOS" | sed 's|.*/||; s|_peaks.annotatePeaks.txt$||' | paste -sd, -)
+Rscript scripts/plot_homer_annotatepeaks.r -i "$ANNO_LIST" -s "$SAMPLE_LIST" -p macs3_annotatePeaks -o "$SCRATCH"
 cat "$SCRATCH/macs3_annotatePeaks.summary.txt" | cat assets/multiqc/peak_annotation_header.txt - > "$SCRATCH/macs3_annotatePeaks.summary_mqc.tsv"
 for f in macs3_annotatePeaks.summary.txt macs3_annotatePeaks.plots.pdf macs3_annotatePeaks.summary_mqc.tsv; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] plot_homer_annotatepeaks did not produce $f" >&2; exit 1; }
@@ -477,9 +599,28 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/plot_homer_annotatepeaks_narrow.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/qc
 rm -f {output[0]} {output[1]} {output[2]}
-ANNOS=$(echo {input} | tr ' ' '\\n' | grep 'annotatePeaks.txt$' | tr '\\n' ' ')
-[ -n "$ANNOS" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow received no HOMER annotations" >&2; exit 1; }
-Rscript scripts/plot_homer_annotatepeaks.r -i $(echo $ANNOS | tr ' ' ',') -s $(echo $ANNOS | tr ' ' ',' | sed 's/_peaks.annotatePeaks.txt//g') -p macs3_annotatePeaks -o "$SCRATCH"
+ANNOS=""
+for a in $(echo {input} | tr ' ' '\\n' | grep 'annotatePeaks.txt$'); do
+    base=${a##*/}
+    s=${base%_peaks.annotatePeaks.txt}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${s}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] plot_homer_annotatepeaks_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    peak="results/bwa/merged_library/macs3/narrow_peak/${s}_peaks.narrowPeak"
+    [ -e "$peak" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow: missing peak file $peak" >&2; exit 1; }
+    [ -s "$peak" ] || continue
+    [ -s "$a" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow: missing HOMER annotation for eligible sample $s: $a" >&2; exit 1; }
+    ANNOS="$ANNOS $a"
+done
+ANNOS=$(printf '%s' "$ANNOS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$ANNOS" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow received no HOMER annotations after filtering" >&2; exit 1; }
+ANNO_LIST=$(printf '%s\\n' "$ANNOS" | paste -sd, -)
+SAMPLE_LIST=$(printf '%s\\n' "$ANNOS" | sed 's|.*/||; s|_peaks.annotatePeaks.txt$||' | paste -sd, -)
+Rscript scripts/plot_homer_annotatepeaks.r -i "$ANNO_LIST" -s "$SAMPLE_LIST" -p macs3_annotatePeaks -o "$SCRATCH"
 cat "$SCRATCH/macs3_annotatePeaks.summary.txt" | cat assets/multiqc/peak_annotation_header.txt - > "$SCRATCH/macs3_annotatePeaks.summary_mqc.tsv"
 for f in macs3_annotatePeaks.summary.txt macs3_annotatePeaks.plots.pdf macs3_annotatePeaks.summary_mqc.tsv; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] plot_homer_annotatepeaks_narrow did not produce $f" >&2; exit 1; }
@@ -498,3 +639,93 @@ memory = "6G"
 
 [rules.environment]
 conda = "envs/r-peak-qc.yaml"
+
+# Remove stale peak-side outputs for an IP sample whose control/IP pair did
+# not survive the TrimGalore filter (peak_status=0), or whose MACS3 peak file
+# is empty (zero-peak sample: upstream drops it from HOMER/custom MultiQC/plot/
+# consensus/IGV, while keeping the BAM for featureCounts and FRiP=0 QC).
+# Runs after MACS3 so a prior non-zero peak file cannot fool the empty check.
+[[rules]]
+name = "ip_cleanup"
+description = "Remove stale peak-side outputs for control-drop/zero-peak IP samples (broad mode)"
+input = ["results/trimgalore/qc/{pair_id}.peak_status.txt"]
+output = ["results/trimgalore/qc/{pair_id}.peak_cleanup_broad.txt"]
+shell = """
+set -euo pipefail
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+status=$(cat {input[0]})
+case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+if [ "$status" = "0" ]; then
+    rm -f "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak" \\
+        "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls" \\
+        "results/bwa/merged_library/macs3/broad_peak/{pair_id}_treat_pileup.bdg" \\
+        "results/bwa/merged_library/macs3/broad_peak/{pair_id}_control_lambda.bdg" \\
+        "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.FRiP.txt" \\
+        "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.peak_count_mqc.tsv" \\
+        "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.FRiP_mqc.tsv" \\
+        "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.annotatePeaks.txt" \\
+        "results/bwa/merged_library/deepTools/plotFingerprint/{pair_id}.mLb.clN."*
+else
+    peak="results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak"
+    [ -e "$peak" ] || { echo "[chipseq] ip_cleanup: missing peak file $peak" >&2; exit 1; }
+    if [ ! -s "$peak" ]; then
+        rm -f "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.annotatePeaks.txt" \\
+            "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.peak_count_mqc.tsv" \\
+            "results/bwa/merged_library/macs3/broad_peak/qc/{pair_id}.FRiP_mqc.tsv"
+    fi
+fi
+printf 'ok\\n' > {output[0]}
+"""
+when = "!config.skip_trimming && !config.narrow_peak && wildcard.control != ''"
+depends_on = ["macs3_callpeak"]
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+[[rules]]
+name = "ip_cleanup_narrow"
+description = "Remove stale peak-side outputs for control-drop/zero-peak IP samples (narrow mode)"
+input = ["results/trimgalore/qc/{pair_id}.peak_status.txt"]
+output = ["results/trimgalore/qc/{pair_id}.peak_cleanup_narrow.txt"]
+shell = """
+set -euo pipefail
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+status=$(cat {input[0]})
+case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup_narrow: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+if [ "$status" = "0" ]; then
+    rm -f "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak" \\
+        "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.xls" \\
+        "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_summits.bed" \\
+        "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_treat_pileup.bdg" \\
+        "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_control_lambda.bdg" \\
+        "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.FRiP.txt" \\
+        "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.peak_count_mqc.tsv" \\
+        "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.FRiP_mqc.tsv" \\
+        "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.annotatePeaks.txt" \\
+        "results/bwa/merged_library/deepTools/plotFingerprint/{pair_id}.mLb.clN."*
+else
+    peak="results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak"
+    [ -e "$peak" ] || { echo "[chipseq] ip_cleanup_narrow: missing peak file $peak" >&2; exit 1; }
+    if [ ! -s "$peak" ]; then
+        rm -f "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.annotatePeaks.txt" \\
+            "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.peak_count_mqc.tsv" \\
+            "results/bwa/merged_library/macs3/narrow_peak/qc/{pair_id}.FRiP_mqc.tsv"
+    fi
+fi
+printf 'ok\\n' > {output[0]}
+"""
+when = "!config.skip_trimming && config.narrow_peak && wildcard.control != ''"
+depends_on = ["macs3_callpeak_narrow"]
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"

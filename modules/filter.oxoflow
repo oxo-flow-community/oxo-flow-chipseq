@@ -15,6 +15,7 @@ input = [
     "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bamtools_filter.{pair_id}.XXXXXX")
@@ -65,13 +66,14 @@ name = "sort_name"
 description = "Name-sort filtered BAM (nf-core/samtools/sort)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_name.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]}
-samtools cat --threads {threads} {input[0]} | samtools sort -n -T "$SCRATCH/sort" --threads {threads} -o "$SCRATCH/out.bam" -
+samtools cat --threads {threads} {input[0]} | samtools sort --reference {config.fasta} -n -T "$SCRATCH/sort" --threads {threads} -o "$SCRATCH/out.bam" -
 [ -s "$SCRATCH/out.bam" ] || { echo "[chipseq] sort_name produced an empty BAM" >&2; exit 1; }
 mv "$SCRATCH/out.bam" {output[0]}
 """
@@ -88,6 +90,7 @@ name = "bam_remove_orphans"
 description = "Remove orphan reads with bampe_rm_orphan.py (local nf-core/chipseq module)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bam_remove_orphans.{pair_id}.XXXXXX")
@@ -112,13 +115,14 @@ name = "sort_filter"
 description = "Coordinate-sort filtered BAM (nf-core/samtools/sort)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sort_filter.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
 rm -f {output[0]}
-samtools cat --threads {threads} {input[0]} | samtools sort -T "$SCRATCH/sort" --threads {threads} -o "$SCRATCH/out.bam" -
+samtools cat --threads {threads} {input[0]} | samtools sort --reference {config.fasta} -T "$SCRATCH/sort" --threads {threads} -o "$SCRATCH/out.bam" -
 [ -s "$SCRATCH/out.bam" ] || { echo "[chipseq] sort_filter produced an empty BAM" >&2; exit 1; }
 mv "$SCRATCH/out.bam" {output[0]}
 """
@@ -135,6 +139,7 @@ name = "index_filter"
 description = "Index filtered BAM (nf-core/samtools/index)"
 input = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", "{config.fasta}"]
 output = ["results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/index_filter.{pair_id}.XXXXXX")
@@ -161,6 +166,7 @@ input = [
     "{config.fasta}",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.stats"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stats_filter.{pair_id}.XXXXXX")
@@ -187,6 +193,7 @@ input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.flagstat"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/flagstat_filter.{pair_id}.XXXXXX")
@@ -213,6 +220,7 @@ input = [
     "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai",
 ]
 output = ["results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam.idxstats"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/idxstats_filter.{pair_id}.XXXXXX")
@@ -245,13 +253,36 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/preseq.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/preseq
 rm -f {output[0]} {output[1]}
-preseq lc_extrap -verbose -bam -seed 1 -pe -output "$SCRATCH/lc_extrap.txt" {input[0]} 2> "$SCRATCH/command.log"
+# Upstream PRESEQ_LCEXTRAP retries with `-defects` when task.attempt > 1
+# (error_retry, maxRetries 2). oxo-flow exposes no attempt placeholder, so
+# perform the same fallback inside the shell: if the first invocation fails,
+# retry once with -defects; fail closed if both attempts fail.
+: > "$SCRATCH/command.log"
+attempt=1
+while :; do
+    rm -f "$SCRATCH/lc_extrap.txt"
+    if [ "$attempt" -eq 1 ]; then
+        if preseq lc_extrap -verbose -bam -seed 1 -pe -output "$SCRATCH/lc_extrap.txt" {input[0]} 2>> "$SCRATCH/command.log"; then
+            break
+        fi
+    else
+        if preseq lc_extrap -verbose -bam -seed 1 -pe -defects -output "$SCRATCH/lc_extrap.txt" {input[0]} 2>> "$SCRATCH/command.log"; then
+            break
+        fi
+    fi
+    if [ "$attempt" -ge 2 ]; then
+        echo "[chipseq] preseq failed on both attempts (including -defects retry)" >&2
+        exit 1
+    fi
+    echo "[chipseq] preseq attempt 1 failed; retrying with -defects" >&2
+    attempt=2
+done
 [ -s "$SCRATCH/lc_extrap.txt" ] || { echo "[chipseq] preseq produced an empty lc_extrap output" >&2; exit 1; }
 [ -e "$SCRATCH/command.log" ] || { echo "[chipseq] preseq did not produce its command log" >&2; exit 1; }
 mv "$SCRATCH/lc_extrap.txt" {output[0]}
 mv "$SCRATCH/command.log" {output[1]}
 """
-when = "!config.skip_preseq"
+when = "!config.skip_preseq && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 retries = 2
 
@@ -277,27 +308,30 @@ output = [
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_distribution_metrics",
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_by_cycle_metrics",
     "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.base_distribution_by_cycle_metrics",
-    "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_distribution.pdf",
-    "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.base_distribution_by_cycle.pdf",
-    "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_by_cycle.pdf",
-    "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.insert_size_histogram.pdf",
-    "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.read_length_histogram.pdf",
+    "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_distribution.pdf",
+    "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.base_distribution_by_cycle.pdf",
+    "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.quality_by_cycle.pdf",
+    "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.insert_size_histogram.pdf",
+    "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.read_length_histogram.pdf",
 ]
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/picard_collectmultiplemetrics.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 XMX=$(( {effective_memory_mb} * 8 / 10 ))
-mkdir -p results/bwa/merged_library/picard_metrics
+mkdir -p results/bwa/merged_library/picard_metrics results/bwa/merged_library/picard_metrics/pdf
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]} {output[8]} {output[9]}
 picard -Xmx${XMX}M CollectMultipleMetrics --VALIDATION_STRINGENCY LENIENT --TMP_DIR "$SCRATCH" --INPUT {input[0]} --OUTPUT "$SCRATCH/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics" --REFERENCE_SEQUENCE {config.fasta}
 for ext in alignment_summary_metrics insert_size_metrics quality_distribution_metrics quality_by_cycle_metrics base_distribution_by_cycle_metrics quality_distribution.pdf base_distribution_by_cycle.pdf quality_by_cycle.pdf insert_size_histogram.pdf read_length_histogram.pdf; do
     f="{pair_id}.mLb.clN.sorted.CollectMultipleMetrics.$ext"
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] picard_collectmultiplemetrics did not produce $f" >&2; exit 1; }
-    mv "$SCRATCH/$f" results/bwa/merged_library/picard_metrics/
+    case "$ext" in
+        *.pdf) mv "$SCRATCH/$f" results/bwa/merged_library/picard_metrics/pdf/ ;;
+        *) mv "$SCRATCH/$f" results/bwa/merged_library/picard_metrics/ ;;
+    esac
 done
 """
-when = "!config.skip_picard_metrics"
+when = "!config.skip_picard_metrics && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 6
@@ -338,7 +372,7 @@ for ext in spp.out spp.pdf spp.Rdata; do
     mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
 done
 """
-when = "!config.skip_spp"
+when = "!config.skip_spp && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 6
@@ -378,7 +412,7 @@ for f in {pair_id}.spp_correlation_mqc.tsv {pair_id}.spp_nsc_mqc.tsv {pair_id}.s
     mv "$SCRATCH/$f" results/bwa/merged_library/phantompeakqualtools/
 done
 """
-when = "!config.skip_spp"
+when = "!config.skip_spp && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 1

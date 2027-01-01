@@ -18,6 +18,7 @@ output = [
     "results/bwa/merged_library/bigwig/{pair_id}.mLB.clN.bedGraph",
     "results/bwa/merged_library/bigwig/scale/{pair_id}.mLB.clN.scale_factor.txt",
 ]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/bedtools_genomecov.{pair_id}.XXXXXX")
@@ -50,6 +51,7 @@ input = [
     "{config.chrom_sizes}",
 ]
 output = ["results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig"]
+when = "(config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/ucsc_bedgraphtobigwig.{pair_id}.XXXXXX")
@@ -76,15 +78,15 @@ input = [
     "{config.gene_bed}",
 ]
 output = [
-    "results/bwa/merged_library/deepTools/computeMatrix/{pair_id}.mLb.clN.computeMatrix.mat.gz",
-    "results/bwa/merged_library/deepTools/computeMatrix/{pair_id}.mLb.clN.computeMatrix.vals.mat.tab",
+    "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.computeMatrix.mat.gz",
+    "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.computeMatrix.vals.mat.tab",
 ]
 shell = """
 set -euo pipefail
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/deeptools_computematrix.{pair_id}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
-mkdir -p results/bwa/merged_library/deepTools/computeMatrix
+mkdir -p results/bwa/merged_library/deepTools/plotProfile
 rm -f {output[0]} {output[1]}
 computeMatrix scale-regions --regionBodyLength 1000 --beforeRegionStartLength 3000 --afterRegionStartLength 3000 --missingDataAsZero --skipZeros --smartLabels --regionsFileName {config.gene_bed} --scoreFileName {input[0]} --outFileName "$SCRATCH/matrix.mat.gz" --outFileNameMatrix "$SCRATCH/matrix.vals.tab" --numberOfProcessors {threads}
 [ -s "$SCRATCH/matrix.mat.gz" ] || { echo "[chipseq] deeptools_computematrix produced an empty matrix" >&2; exit 1; }
@@ -92,7 +94,7 @@ computeMatrix scale-regions --regionBodyLength 1000 --beforeRegionStartLength 30
 mv "$SCRATCH/matrix.mat.gz" {output[0]}
 mv "$SCRATCH/matrix.vals.tab" {output[1]}
 """
-when = "!config.skip_plot_profile"
+when = "!config.skip_plot_profile && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 6
@@ -104,7 +106,7 @@ conda = "envs/deeptools.yaml"
 [[rules]]
 name = "deeptools_plotprofile"
 description = "deepTools plotProfile (nf-core/deeptools/plotprofile)"
-input = ["results/bwa/merged_library/deepTools/computeMatrix/{pair_id}.mLb.clN.computeMatrix.mat.gz"]
+input = ["results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.computeMatrix.mat.gz"]
 output = [
     "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotProfile.pdf",
     "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotProfile.tab",
@@ -122,7 +124,7 @@ plotProfile --matrixFile {input[0]} --outFileName "$SCRATCH/profile.pdf" --outFi
 mv "$SCRATCH/profile.pdf" {output[0]}
 mv "$SCRATCH/profile.tab" {output[1]}
 """
-when = "!config.skip_plot_profile"
+when = "!config.skip_plot_profile && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 2
@@ -134,10 +136,10 @@ conda = "envs/deeptools.yaml"
 [[rules]]
 name = "deeptools_plotheatmap"
 description = "deepTools plotHeatmap (nf-core/deeptools/plotheatmap)"
-input = ["results/bwa/merged_library/deepTools/computeMatrix/{pair_id}.mLb.clN.computeMatrix.mat.gz"]
+input = ["results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.computeMatrix.mat.gz"]
 output = [
     "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotHeatmap.pdf",
-    "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotHeatmap.matrix.tab",
+    "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN.plotHeatmap.mat.tab",
 ]
 shell = """
 set -euo pipefail
@@ -152,7 +154,7 @@ plotHeatmap --matrixFile {input[0]} --outFileName "$SCRATCH/heatmap.pdf" --outFi
 mv "$SCRATCH/heatmap.pdf" {output[0]}
 mv "$SCRATCH/heatmap.tab" {output[1]}
 """
-when = "!config.skip_plot_profile"
+when = "!config.skip_plot_profile && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.status.txt', '^([0-9]+)$') == 1)"
 
 [rules.resources]
 threads = 2
@@ -188,8 +190,8 @@ mv "$SCRATCH/fingerprint.pdf" {output[0]}
 mv "$SCRATCH/fingerprint.raw.txt" {output[1]}
 mv "$SCRATCH/fingerprint.qcmetrics.txt" {output[2]}
 """
-when = "!config.skip_plot_fingerprint && wildcard.control != ''"
-depends_on = ["filter::flagstat_filter"]
+when = "!config.skip_plot_fingerprint && wildcard.control != '' && (config.skip_trimming || regex_extract('results/trimgalore/qc/{pair_id}.peak_status.txt', '^([0-9]+)$') == 1)"
+depends_on = ["filter::flagstat_filter", "peaks::peak_input_gate"]
 
 [rules.resources]
 threads = 6
@@ -212,7 +214,20 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/khmer.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/khmer
 rm -f {output[0]} {output[1]}
-unique-kmers.py -k {config.read_length} -R "$SCRATCH/report.txt" {config.fasta}
+# Upstream defaults read_length to null and fails fast when both read_length
+# and macs_gsize are unset. This port ships read_length=100; validate it
+# fail-closed here before running unique-kmers.py when macs_gsize is empty.
+if [ -z "{config.macs_gsize}" ]; then
+    RL="{config.read_length}"
+    [ -n "$RL" ] || { echo "[chipseq] khmer: read_length is empty and macs_gsize is unset (upstream requires at least one)" >&2; exit 1; }
+    printf '%s' "$RL" | grep -Eq '^[0-9]+$' || { echo "[chipseq] khmer: invalid read_length '$RL' (expected a positive integer)" >&2; exit 1; }
+    [ "$RL" -gt 0 ] || { echo "[chipseq] khmer: read_length must be positive (got '$RL')" >&2; exit 1; }
+    KMER_K="$RL"
+else
+    KMER_K="{config.read_length}"
+    printf '%s' "$KMER_K" | grep -Eq '^[0-9]+$' && [ "$KMER_K" -gt 0 ] || { echo "[chipseq] khmer: invalid read_length '$KMER_K'" >&2; exit 1; }
+fi
+unique-kmers.py -k "$KMER_K" -R "$SCRATCH/report.txt" {config.fasta}
 grep ^number "$SCRATCH/report.txt" | sed 's/^.*:.[[:blank:]]//g' > "$SCRATCH/kmers.txt"
 [ -s "$SCRATCH/kmers.txt" ] || { echo "[chipseq] khmer produced an empty genome-size estimate" >&2; exit 1; }
 [ -s "$SCRATCH/report.txt" ] || { echo "[chipseq] khmer produced an empty report" >&2; exit 1; }

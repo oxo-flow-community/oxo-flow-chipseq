@@ -63,7 +63,7 @@ def _reads(bam_text, prefix="READ\t"):
 
 @test
 def multilibrary_read_provenance_and_numeric_merge():
-    plan, _ = H.plan_dry_run(["--arg", "library_ids=Lb,Lb2"])
+    plan, _ = H.plan_dry_run(["--arg", "library_ids=Lb,Lb2", "--arg", "min_trimmed_reads=1"])
     with tempfile.TemporaryDirectory(prefix="chip-multilib-") as tmp:
         ws, bin_dir, env = _setup(tmp)
         raw = ws / "test/fixtures/raw"
@@ -92,6 +92,12 @@ def multilibrary_read_provenance_and_numeric_merge():
             scmd = H.run_rule(plan, f"align::sort_align_library_{lib}_S1_REP1")["command"]
             H.run_shell(scmd, ws, env, expect_rc=0)
             assert (ws / f"results/bwa/library/S1_REP1.{lib}.sorted.bam").stat().st_size > 0
+        # Post-trim filter passes both libraries at threshold 1 and writes the
+        # sorted passing list the merge shell consumes.
+        tfcmd = H.run_rule(plan, "qc::trim_filter_S1_REP1")["command"]
+        H.run_shell(tfcmd, ws, env, expect_rc=0)
+        assert _read(ws / "results/trimgalore/qc/S1_REP1.passing_libraries.txt") == "Lb\nLb2\n"
+        assert _read(ws / "results/trimgalore/qc/S1_REP1.status.txt").strip() == "1"
         mcmd = H.run_rule(plan, "align::mergesamfiles_S1_REP1")["command"]
         H.run_shell(mcmd, ws, env, expect_rc=0)
         merged = _read(ws / "results/bwa/merged_library/S1_REP1.mLb.sorted.bam")
@@ -237,7 +243,7 @@ def frip_numeric_and_peak_shells():
         cmd = H.run_rule(plan, "peaks::frip_score_S1_REP1")["command"]
         H.run_shell(cmd, ws, env, expect_rc=0)
         val = _read(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP.txt").strip()
-        assert val == "S1_REP1\t0.2500000000", val
+        assert val == "S1_REP1\t0.25", val
         # zero mapped reads must fail closed, not emit NaN/empty
         _write(bam, "RGHEADER|@RG\\tID:S1_REP1\n")
         proc = H.run_shell(cmd, ws, env)
@@ -263,12 +269,18 @@ def frip_numeric_and_peak_shells():
         assert not (ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak").exists()
         # multiqc_custom_peaks numeric peak count
         _write(ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak", "a\nb\nc\n")
+        _write(ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP2_peaks.broadPeak", "d\ne\n")
         _write(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP.txt", "S1_REP1\t0.25\n")
         ccmd = H.run_rule(plan, "peaks::multiqc_custom_peaks_S1_REP1")["command"]
         H.run_shell(ccmd, ws, env, expect_rc=0)
         pc = _read(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.peak_count_mqc.tsv")
         assert "S1_REP1\t3" in pc, pc
-        # R plot rules: success + fail-closed on missing outputs
+        # R plot rules: both eligible IP samples need non-empty peaks and
+        # HOMER annotations (gated inputs); success + fail-closed on missing outputs
+        for sample in ("S1_REP1", "S1_REP2"):
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.broadPeak", "peak\n")
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.annotatePeaks.txt",
+                   "PeakID\tChr\tStart\tEnd\tAnnotation\nP1\tchr1\t1\t10\tpromoter\n")
         for rname, rcmd in (
             ("peaks::plot_macs3_qc", H.run_rule(plan, "peaks::plot_macs3_qc")["command"]),
             ("peaks::plot_homer_annotatepeaks", H.run_rule(plan, "peaks::plot_homer_annotatepeaks")["command"]),
@@ -688,6 +700,9 @@ def plot_homer_annotatepeaks_narrow_shell_and_failure():
                               "P1\tchr1\t1\t10\tpromoter\nP2\tchr1\t20\t30\tintron\nP3\tchr2\t5\t9\tintergenic\n")
         _write(ws / annos[1], "PeakID\tChr\tStart\tEnd\tAnnotation\n"
                               "P4\tchr1\t100\t110\tpromoter\nP5\tchr2\t200\t210\tintron\n")
+        for sample in ("S1_REP1", "S1_REP2"):
+            _write(ws / f"results/bwa/merged_library/macs3/narrow_peak/{sample}_peaks.narrowPeak",
+                   "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\t5\n")
         # stale declared outputs must be overwritten on rerun
         for rel in outs:
             _write(ws / rel, "STALE\n")

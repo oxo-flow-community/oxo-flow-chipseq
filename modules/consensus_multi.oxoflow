@@ -56,9 +56,27 @@ CONS=results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}
 OUT="$SCRATCH/cons"
 mkdir -p "$OUT" "$CONS"
 rm -f $CONS/{antibody}.consensus_peaks.txt $CONS/{antibody}.consensus_peaks.boolean.txt $CONS/{antibody}.consensus_peaks.boolean.intersect.txt $CONS/{antibody}.consensus_peaks.bed $CONS/{antibody}.consensus_peaks.saf $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{antibody}.consensus_peaks.antibody.txt
-NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.broadPeak||' | tr '\\n' ',' | sed 's|,$||')
-[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus_multi received no peak files" >&2; exit 1; }
-sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    sname=${base%_peaks.broadPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] macs3_consensus_multi: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] macs3_consensus_multi: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] macs3_consensus_multi: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] macs3_consensus_multi: no non-empty eligible peak files remain" >&2; exit 1; }
+PEAKS=$(printf '%s\\n' "$PEAKS" | sort)
+NAMES=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks\\.broadPeak$||' | paste -sd, -)
+
+sort -T "$SCRATCH" -k1,1 -k2,2n $PEAKS | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
 python3 scripts/macs3_merged_expand.py "$OUT/{antibody}.consensus_peaks.txt" $NAMES "$OUT/{antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus}
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" > "$OUT/{antibody}.consensus_peaks.bed"
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{antibody}.consensus_peaks.saf"
@@ -107,11 +125,29 @@ CONS=results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}
 OUT="$SCRATCH/cons"
 mkdir -p "$OUT" "$CONS"
 rm -f $CONS/{antibody}.consensus_peaks.txt $CONS/{antibody}.consensus_peaks.boolean.txt $CONS/{antibody}.consensus_peaks.boolean.intersect.txt $CONS/{antibody}.consensus_peaks.bed $CONS/{antibody}.consensus_peaks.saf $CONS/{antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{antibody}.consensus_peaks.antibody.txt
-NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.narrowPeak||' | tr '\\n' ',' | sed 's|,$||')
-[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus_narrow_multi received no peak files" >&2; exit 1; }
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    sname=${base%_peaks.narrowPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] macs3_consensus_narrow_multi: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] macs3_consensus_narrow_multi: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] macs3_consensus_narrow_multi: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] macs3_consensus_narrow_multi: no non-empty eligible peak files remain" >&2; exit 1; }
+PEAKS=$(printf '%s\\n' "$PEAKS" | sort)
+NAMES=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks\\.narrowPeak$||' | paste -sd, -)
+
 # narrowPeak has 10 columns; upstream merges 2..10 with collapse x9 and
 # tells macs3_merged_expand.py it is a narrowPeak file.
-sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
+sort -T "$SCRATCH" -k1,1 -k2,2n $PEAKS | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{antibody}.consensus_peaks.txt"
 python3 scripts/macs3_merged_expand.py "$OUT/{antibody}.consensus_peaks.txt" $NAMES "$OUT/{antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus} --is_narrow_peak
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{antibody}.consensus_peaks.boolean.txt" > "$OUT/{antibody}.consensus_peaks.bed"
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{antibody}.consensus_peaks.saf"
@@ -293,8 +329,27 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts_multi.{antibody}.XXXX
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}
 rm -f {output[0]} {output[1]}
-BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
-[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_multi received no IP BAMs" >&2; exit 1; }
+BAMS=""
+for f in {input}; do
+    case "$f" in
+        *mLb.clN.sorted.bam) ;;
+        *) continue ;;
+    esac
+    base=${f##*/}
+    sname=${base%.mLb.clN.sorted.bam}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] subread_featurecounts_multi: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] subread_featurecounts_multi: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -s "$f" ] || { echo "[chipseq] subread_featurecounts_multi: missing or empty eligible IP BAM $f" >&2; exit 1; }
+    BAMS="$BAMS $f"
+done
+BAMS=$(printf '%s' "$BAMS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_multi received no eligible IP BAMs" >&2; exit 1; }
+BAMS=$(printf '%s\\n' "$BAMS" | sort | tr '\\n' ' ')
 # {input} leads with the group's BAMs, so the SAF is referenced by its
 # deterministic {antibody} path, not a positional {input[i]}.
 featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
@@ -331,8 +386,27 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts_narrow_multi.{antibod
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}
 rm -f {output[0]} {output[1]}
-BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
-[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_narrow_multi received no IP BAMs" >&2; exit 1; }
+BAMS=""
+for f in {input}; do
+    case "$f" in
+        *mLb.clN.sorted.bam) ;;
+        *) continue ;;
+    esac
+    base=${f##*/}
+    sname=${base%.mLb.clN.sorted.bam}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] subread_featurecounts_narrow_multi: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] subread_featurecounts_narrow_multi: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -s "$f" ] || { echo "[chipseq] subread_featurecounts_narrow_multi: missing or empty eligible IP BAM $f" >&2; exit 1; }
+    BAMS="$BAMS $f"
+done
+BAMS=$(printf '%s' "$BAMS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_narrow_multi received no eligible IP BAMs" >&2; exit 1; }
+BAMS=$(printf '%s\\n' "$BAMS" | sort | tr '\\n' ' ')
 featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/{antibody}.consensus_peaks.saf -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
 [ -s "$SCRATCH/featureCounts.txt" ] || { echo "[chipseq] subread_featurecounts_narrow_multi produced an empty counts table" >&2; exit 1; }
 [ -s "$SCRATCH/featureCounts.txt.summary" ] || { echo "[chipseq] subread_featurecounts_narrow_multi produced an empty summary" >&2; exit 1; }
@@ -376,7 +450,12 @@ export TMPDIR="$SCRATCH"
 OUT=results/bwa/merged_library/macs3/broad_peak/consensus/{antibody}/deseq2
 mkdir -p "$OUT"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+case "{config.deseq2_vst}" in
+    true) VST_ARGS="--vst TRUE" ;;
+    false) VST_ARGS="" ;;
+    *) echo "[chipseq] deseq2_qc_multi: invalid deseq2_vst '{config.deseq2_vst}' (expected true or false)" >&2; exit 1 ;;
+esac
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 $VST_ARGS
 # Unique MultiQC id/anchor per antibody: upstream suffixes with ${task.index}
 # (deseq2_pca_1, _2, ...); this port's group instance key is {antibody}, so the
 # same uniqueness comes from suffixing the id/anchor with the antibody value.
@@ -426,7 +505,12 @@ export TMPDIR="$SCRATCH"
 OUT=results/bwa/merged_library/macs3/narrow_peak/consensus/{antibody}/deseq2
 mkdir -p "$OUT"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+case "{config.deseq2_vst}" in
+    true) VST_ARGS="--vst TRUE" ;;
+    false) VST_ARGS="" ;;
+    *) echo "[chipseq] deseq2_qc_multi: invalid deseq2_vst '{config.deseq2_vst}' (expected true or false)" >&2; exit 1 ;;
+esac
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 $VST_ARGS
 # Unique MultiQC id/anchor per antibody: upstream suffixes with ${task.index}
 # (deseq2_pca_1, _2, ...); this port's group instance key is {antibody}, so the
 # same uniqueness comes from suffixing the id/anchor with the antibody value.

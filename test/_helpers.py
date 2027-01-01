@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OXO = os.environ.get("OXO", "oxo-flow")
-MIN_OXO_VERSION = "0.36.1"
+MIN_OXO_VERSION = "0.38.1"
 
 
 def run_oxo(args, timeout=120, check=True):
@@ -25,7 +25,14 @@ def run_oxo(args, timeout=120, check=True):
     return proc
 
 
+_PLAN_CACHE = {}
+
+
 def plan_dry_run(args=(), workdir=None, allow_rc=(0,)):
+    key = (tuple(args), str(workdir or ROOT), tuple(allow_rc))
+    cached = _PLAN_CACHE.get(key)
+    if cached is not None:
+        return cached
     cmd = [OXO, "dry-run", "main.oxoflow", "--rerun", "--json"] + list(args)
     proc = subprocess.run(cmd, cwd=workdir or ROOT, capture_output=True, text=True, timeout=180)
     if proc.returncode not in allow_rc:
@@ -36,6 +43,7 @@ def plan_dry_run(args=(), workdir=None, allow_rc=(0,)):
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
         raise AssertionError(f"dry-run --json output was not JSON:\n{proc.stdout[:2000]}\n{proc.stderr[-2000:]}")
+    _PLAN_CACHE[key] = (data, proc)
     return data, proc
 
 
@@ -64,6 +72,27 @@ def assert_skips(plan, *names):
         assert r["status"] == "skip", f"{n}: expected skip, got {r['status']} ({r.get('reason')})"
 
 
+DEFAULT_PAIRS = (
+    "S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+    "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2",
+)
+DEFAULT_IPS = ("S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2")
+
+
+def seed_trim_markers(ws, pairs=None, ips=None, status="1", peak_status="1"):
+    """Write the trim-filter / peak-input gate markers that runtime gates read.
+
+    Tests that exercise dropped-library/zero-peak branches overwrite or delete
+    these markers explicitly.
+    """
+    qc = Path(ws) / "results" / "trimgalore" / "qc"
+    qc.mkdir(parents=True, exist_ok=True)
+    for p in (DEFAULT_PAIRS if pairs is None else pairs):
+        (qc / f"{p}.status.txt").write_text(status + "\n")
+    for p in (DEFAULT_IPS if ips is None else ips):
+        (qc / f"{p}.peak_status.txt").write_text(peak_status + "\n")
+
+
 def make_workspace(tmpdir):
     """Create an isolated workdir with repo assets/scripts/fixtures symlinked."""
     ws = Path(tmpdir)
@@ -74,6 +103,7 @@ def make_workspace(tmpdir):
     (ws / "test" / "fixtures" / "references").symlink_to(ROOT / "test" / "fixtures" / "references")
     (ws / "test" / "fixtures" / "raw").mkdir(exist_ok=True)
     (ws / "test" / "fixtures" / "samples.tsv").symlink_to(ROOT / "test" / "fixtures" / "samples.tsv")
+    seed_trim_markers(ws)
     return ws
 
 
@@ -175,3 +205,103 @@ def igv_missing_resource_paths(xml_path):
         if not (target.is_file() and target.stat().st_size > 0):
             missing.append(rel)
     return missing
+
+
+def prepare_real_engine_workspace(tmp_root):
+    """Copy the workflow, modules, envs, scripts, assets and fixtures into an
+    isolated workdir suitable for a real `oxo-flow run` (symlinked workflow
+    files are rejected as escaping the workflow directory)."""
+    tmp_root = Path(tmp_root)
+    ws = tmp_root / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+    for name in ("main.oxoflow", "modules", "envs", "scripts", "assets", "profiles"):
+        src = ROOT / name
+        if src.is_dir():
+            shutil.copytree(src, ws / name)
+        elif src.exists():
+            shutil.copy2(src, ws / name)
+    fixtures = ws / "test" / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(ROOT / "test" / "fixtures" / "references", fixtures / "references")
+    shutil.copytree(ROOT / "test" / "fixtures" / "raw", fixtures / "raw")
+    shutil.copy2(ROOT / "test" / "fixtures" / "samples.tsv", fixtures / "samples.tsv")
+    return ws
+
+
+def install_real_engine_restubs(tmp_root, bin_dir):
+    """Add engine-facing wrappers the real DAG needs around the tool stubs:
+    a fake `conda run` that executes the rule shell, a `python3` wrapper that
+    stands in for pysam-dependent scripts/bampe_rm_orphan.py without pysam,
+    and an executable run_spp.R probe target for phantompeakqualtools."""
+    tmp_root = Path(tmp_root)
+    bin_dir = Path(bin_dir)
+    fake = bin_dir / "conda"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == [\"run\"]:\n"
+        "    if \"bash\" in args:\n"
+        "        i = args.index(\"bash\")\n"
+        "        os.execvp(\"bash\", [\"bash\"] + args[i + 1:])\n"
+        "if args[:2] == [\"env\", \"list\"]:\n"
+        "    print(\"# stub\")\n"
+        "    sys.exit(0)\n"
+        "sys.exit(0)\n"
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    pywrap = bin_dir / "python3"
+    pywrap.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"scripts/bampe_rm_orphan.py\" ]; then\n"
+        "  cp \"$2\" \"$3\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "exec \"%s\" \"$@\"\n" % sys.executable
+    )
+    pywrap.chmod(pywrap.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    run_spp = bin_dir / "run_spp.R"
+    run_spp.write_text("#!/bin/sh\n# stub run_spp.R\nexit 0\n")
+    run_spp.chmod(run_spp.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return bin_dir
+
+
+def run_real_engine(tmp_root, env_extra=None, targets=None, extra_args=None,
+                    timeout=600, ws=None):
+    """Execute a real oxo-flow DAG run with the stub toolchain.
+
+    Returns (workspace, env, completed_process). Raises AssertionError with the
+    engine stderr tail when the run fails. env_extra keys are added to the
+    engine environment and forwarded to rule shells through
+    OXO_FLOW_ENV_PASSTHROUGH (the engine does not inherit arbitrary env vars).
+    """
+    tmp_root = Path(tmp_root)
+    if ws is None:
+        ws = prepare_real_engine_workspace(tmp_root)
+    else:
+        ws = Path(ws)
+    bin_dir = install_stubs(tmp_root)
+    install_real_engine_restubs(tmp_root, bin_dir)
+    env_extra = dict(env_extra or {})
+    passthrough = set(
+        x for x in env_extra.get("OXO_FLOW_ENV_PASSTHROUGH", "").split(",") if x
+    )
+    passthrough.update(k for k in env_extra if k.startswith("STUB_"))
+    if passthrough:
+        env_extra["OXO_FLOW_ENV_PASSTHROUGH"] = ",".join(sorted(passthrough))
+    env = shell_env(bin_dir, env_extra)
+    cmd = [OXO, "run", str(ws / "main.oxoflow"), "-d", str(ws),
+           "--skip-env-setup", "-j", "4", "--rerun"]
+    if extra_args:
+        cmd += list(extra_args)
+    for target in (targets if targets is not None else ("report::multiqc", "report::igv")):
+        cmd += ["--target", target]
+    proc = subprocess.run(cmd, cwd=str(ws), env=env, capture_output=True,
+                          text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise AssertionError(
+            "real engine run failed rc=%s\ncmd: %s\nstdout:\n%s\nstderr tail:\n%s" % (
+                proc.returncode, " ".join(cmd), proc.stdout[-2000:], proc.stderr[-6000:]
+            )
+        )
+    return ws, env, proc

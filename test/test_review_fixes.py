@@ -450,12 +450,12 @@ def frip_zero_peak_contract_and_failures():
         ))
         _write(ws / peak, "chr1\t100\t200\tpeak1\n")
         H.run_shell(cmd, ws, env, expect_rc=0)
-        assert _read(ws / out) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / out) == "S1_REP1\t0\n"
         # empty peak BED (valid zero-peak MACS3 output): 0.0 without calling intersectBed
         _write(ws / peak, "")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_INTERSECTBED_FAIL": "1"}))
         assert proc.returncode == 0, proc.stderr
-        assert _read(ws / out) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / out) == "S1_REP1\t0\n"
         # non-empty peaks + intersectBed failure is reported with a clear message
         _write(ws / peak, "chr1\t100\t200\tpeak1\n")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_INTERSECTBED_FAIL": "1"}))
@@ -472,7 +472,7 @@ def frip_zero_peak_contract_and_failures():
         _write(ws / bam, "RGHEADER|@RG\\tID:S1_REP1\nREAD\tr0\tinpeak=0\tflag=0\n")
         _write(ws / npeak, "")
         H.run_shell(ncmd, ws, env, expect_rc=0)
-        assert _read(ws / nout) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / nout) == "S1_REP1\t0\n"
 
 
 @test
@@ -1513,23 +1513,24 @@ def tool_version_claims_and_divergences_guard():
         assert re.search(r"Fidelity", readme_text) and re.search(r"Known divergences", readme_text)
         for needle in (
             "Pinned tool versions differ", "bwa 0.7.17", "0.7.18", "samtools 1.17",
-            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 3.5.1", "4.3.3",
+            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 4.3.3", "4.3.3",
             "cutadapt", "pigz", "samtools=1.10", "ubuntu:20.04", "sed=4.7",
         ):
             assert needle.lower() in rn.lower(), needle
         for name, needles in (
-            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17")),
+            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17", "htslib=1.17")),
             ("bwa-index.yaml", ("bwa=0.7.18",)),
-            ("samtools-1.20.yaml", ("samtools=1.20",)),
-            ("chromap-samtools.yaml", ("samtools=1.20",)),
-            ("samtools-1.17.yaml", ("samtools=1.17",)),
-            ("picard-samtools.yaml", ("samtools=1.17",)),
-            ("bamtools-samtools.yaml", ("samtools=1.17",)),
-            ("pysam.yaml", ("samtools=1.17",)),
-            ("bedtools-samtools.yaml", ("samtools=1.17",)),
+            ("samtools-1.20.yaml", ("samtools=1.20", "htslib=1.20")),
+            ("chromap-samtools.yaml", ("samtools=1.20", "htslib=1.20")),
+            ("samtools-1.17.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("picard-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bamtools-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("pysam.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bedtools-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bowtie2-samtools.yaml", ("samtools=1.18", "htslib=1.18")),
             ("preseq.yaml", ("preseq=3.2.0",)),
-            ("r-ppq.yaml", ("r-base=3.5.1",)),
-            ("trim-galore.yaml", ("trim-galore=0.6.7",)),
+            ("r-ppq.yaml", ("r-base=4.3.3", "gawk=5.1")),
+            ("trim-galore.yaml", ("trim-galore=0.6.7", "cutadapt=3.4")),
         ):
             for needle in needles:
                 assert needle in env_texts[name], (name, needle)
@@ -1576,6 +1577,12 @@ def tool_version_claims_and_divergences_guard():
     bad_envs = dict(envs)
     bad_envs["preseq.yaml"] = bad_envs["preseq.yaml"].replace("preseq=3.2.0", "preseq=3.1.2")
     _assert_rejected(check, readme, metadata, bad_envs)
+    bad_envs2 = dict(envs)
+    bad_envs2["r-ppq.yaml"] = bad_envs2["r-ppq.yaml"].replace("r-base=4.3.3", "r-base=3.5.1")
+    _assert_rejected(check, readme, metadata, bad_envs2)
+    bad_envs3 = dict(envs)
+    bad_envs3["trim-galore.yaml"] = bad_envs3["trim-galore.yaml"].replace("cutadapt=3.4", "cutadapt")
+    _assert_rejected(check, readme, metadata, bad_envs3)
 
 
 @test
