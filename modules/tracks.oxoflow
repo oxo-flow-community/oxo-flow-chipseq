@@ -207,7 +207,10 @@ conda = "envs/deeptools.yaml"
 [[rules]]
 name = "khmer"
 description = "khmer unique k-mers estimate of genome size (nf-core/khmer/uniquekmers)"
-input = ["{config.fasta}"]
+# Non-optional default-path rule: declaring fai here ensures a missing index
+# fails planning instead of being classified as an optional skip by the
+# skip-propagating downstream consumers that also reference it.
+input = ["{config.fasta}", "{config.fai}"]
 output = [
     "results/khmer/kmers.txt",
     "results/khmer/report.txt",

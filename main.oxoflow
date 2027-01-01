@@ -57,8 +57,9 @@ memory = "6G"
 library_ids = "Lb"
 fasta = "test/fixtures/references/genome.fa"
 # fai (FASTA index): required on the default path — hard input of
-# align::markduplicates and filter::picard_collectmultiplemetrics; also used
-# by make_star_index. Derive with make_chrom_sizes = true if needed.
+# tracks::khmer and report::multiqc_workflow_summary; optional consumers
+# align::markduplicates and filter::picard_collectmultiplemetrics also
+# declare it; used by make_star_index. Derive with make_chrom_sizes = true.
 fai = "test/fixtures/references/genome.fa.fai"
 gtf = "test/fixtures/references/genome.gtf"
 gene_bed = "test/fixtures/references/gene.bed"

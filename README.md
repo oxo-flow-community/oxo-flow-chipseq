@@ -341,7 +341,7 @@ the multi-antibody section for cohort edits.
 |---|---|---|
 | `library_ids` | "Lb" | comma-separated list (default `Lb`); one entry per sequencing library per pair; read QC/trimming/alignment/QC fan out per library |
 | `fasta` | "test/fixtures/references/genome.fa" | path; genome FASTA |
-| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index; **required on the default path** (`align::markduplicates` and `filter::picard_collectmultiplemetrics` declare it as a hard input) and by `make_star_index`; derive with `make_chrom_sizes=true` |
+| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index; **required on the default path** (validated as a hard input on the non-optional `tracks::khmer`/`report::multiqc_workflow_summary` rules; also declared on `align::markduplicates` and `filter::picard_collectmultiplemetrics` and by `make_star_index`); derive with `make_chrom_sizes=true` |
 | `gtf` | "test/fixtures/references/genome.gtf" | path; gene annotation GTF |
 | `gene_bed` | "test/fixtures/references/gene.bed" | path; gene-body regions BED (or derive with `make_gene_bed=true` to `results/genome/gene.bed`) |
 | `chrom_sizes` | "test/fixtures/references/chrom.sizes" | path; chromosome sizes file (or derive with `make_chrom_sizes=true` to `results/genome/chrom.sizes`) |

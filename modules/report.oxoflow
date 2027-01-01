@@ -188,6 +188,11 @@ conda = "envs/python.yaml"
 [[rules]]
 name = "multiqc_workflow_summary"
 description = "Generate the MultiQC Workflow Summary custom content (nf-core paramsSummaryMap/paramsSummaryMultiqc template port)"
+# Declare the default-path FASTA index on this non-optional, always-planned
+# rule so a missing/invalid `fai` fails planning immediately; downstream
+# consumers (markduplicates, Picard metrics) are optional skip-propagating
+# rules and would otherwise classify the missing index as an optional skip.
+input = ["{config.fai}"]
 output = ["results/multiqc/workflow_summary_mqc.yaml"]
 shell = """
 set -euo pipefail
