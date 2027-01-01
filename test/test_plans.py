@@ -123,8 +123,7 @@ def skip_matrix_keeps_dependents_runnable():
         "skip_trimming": ("skip", ["qc::trimgalore_library_Lb_S1_REP1",
                                    "qc::trim_filter_S1_REP1",
                                    "qc::pair_cleanup_S1_REP1",
-                                   "peaks::peak_input_gate_S1_REP1",
-                                   "peaks::ip_cleanup_S1_REP1"]),
+                                   "peaks::peak_input_gate_S1_REP1"]),
         "skip_picard_metrics": ("skip", ["filter::picard_collectmultiplemetrics_S1_REP1"]),
         "skip_preseq": ("skip", ["filter::preseq_S1_REP1"]),
         "skip_spp": ("skip", ["filter::phantompeakqualtools_S1_REP1",
@@ -160,6 +159,14 @@ def skip_matrix_keeps_dependents_runnable():
             cmd = H.run_rule(p, "align::bwa_mem_library_Lb_S1_REP1")["command"]
             assert 'if [ "true" = "true" ]' in cmd
             assert 'RAW1="test/fixtures/raw/S1_REP1_R1.fastq.gz"' in cmd
+            # ip_cleanup now runs under skip_trimming without requiring the
+            # skipped peak_input_gate marker, so zero-peak reruns clear stale
+            # per-sample annotation/MultiQC outputs.
+            H.assert_runs(p, "peaks::ip_cleanup_S1_REP1")
+            cleanup = H.run_rule(p, "peaks::ip_cleanup_S1_REP1")
+            assert 'if [ "true" = "true" ]' in cleanup["command"]
+            assert any("assets/multiqc/peak_count_header.txt" in i
+                       for i in cleanup["inputs_expanded"])
         if flag == "skip_consensus_peaks":
             igv_cmd = H.run_rule(p, "report::igv")["command"]
             assert '[ "true" != "true" ]' in igv_cmd
@@ -635,6 +642,29 @@ def static_contracts():
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
     assert meta["rule_count"] == rule_count == 93, (meta["rule_count"], rule_count)
     assert meta["installation"]["engine"] == "oxo-flow >= 0.38.1"
+    # metadata.json scope must enumerate every rule defined in main/modules
+    # (including the aggregate/per-antibody peak gates); registry tooling
+    # consumes scope, so a count-only check would let it drift silently.
+    rule_names = []
+    src_paths = [H.ROOT / "main.oxoflow"] + sorted((H.ROOT / "modules").glob("*.oxoflow"))
+    for path in src_paths:
+        if path.name.startswith("._"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for block in re.split(r"(?m)^\[\[rules\]\]\s*$", text)[1:]:
+            m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+            assert m, f"rule block without name in {path.name}"
+            rule_names.append(m.group(1))
+    scope = meta["scope"]
+    assert len(scope) == len(set(scope)) == len(rule_names) == meta["rule_count"], (
+        len(scope), len(set(scope)), len(rule_names), meta["rule_count"])
+    assert scope == sorted(scope), "metadata.json scope must stay sorted"
+    assert set(scope) == set(rule_names), (
+        "metadata.json scope mismatch; missing=%s extra=%s" % (
+            sorted(set(rule_names) - set(scope)), sorted(set(scope) - set(rule_names))))
+    for gate_name in ("peak_aggregate_gate", "peak_aggregate_gate_narrow",
+                      "peak_consensus_gate_multi", "peak_consensus_gate_multi_narrow"):
+        assert gate_name in scope
     # every declared env spec exists and pins every non-pip dependency
     for spec in sorted((H.ROOT / "envs").glob("*.yaml")):
         if spec.name.startswith("._"):

@@ -603,6 +603,69 @@ def ip_cleanup_zero_peak_control_drop_and_mutations():
         assert proc.returncode != 0 and "invalid peak status" in proc.stderr
         assert not marker.exists()
 
+        # skip_trimming=true branch: no peak_status marker exists (peak_input_gate
+        # is skipped), ip_cleanup still runs via the header asset, defaults to an
+        # eligible sample, and clears stale zero-peak annotation/MQC outputs.
+        skip_plan, _ = H.plan_dry_run(["--arg", "skip_trimming=true"])
+        skip_cmd = H.run_rule(skip_plan, "peaks::ip_cleanup_S1_REP1")["command"]
+        assert 'if [ "true" = "true" ]; then' in skip_cmd
+        status.unlink()
+        seed()
+        _write(peak, "")
+        H.run_shell(skip_cmd, ws, env, expect_rc=0)
+        assert marker.read_text().strip() == "ok"
+        assert peak.exists() and frip.exists() and fingerprint.exists()
+        assert not ann.exists() and not pc.exists() and not fp.exists()
+        # skip_trimming non-empty peak: keeps annotation/MQC outputs.
+        seed()
+        H.run_shell(skip_cmd, ws, env, expect_rc=0)
+        for p in (peak, ann, pc, fp, frip, fingerprint):
+            assert p.exists(), p
+        # mutation: disabling the skip_trimming branch falls into the status
+        # reader, which fails closed because peak_status.txt is absent.
+        seed()
+        _write(peak, "")
+        mut_skip = skip_cmd.replace(
+            'if [ "true" = "true" ]; then', "if false; then", 1)
+        assert mut_skip != skip_cmd
+        proc = H.run_shell(mut_skip, ws, env)
+        assert proc.returncode != 0 and "missing peak status" in proc.stderr, proc.stderr
+        assert not marker.exists()
+        # mutation: disabled empty-peak cleanup leaves stale annotation/MQC.
+        seed()
+        _write(peak, "")
+        mut_skip_clean = skip_cmd.replace(
+            'if [ ! -s "$peak" ]; then', "if false; then", 1)
+        assert mut_skip_clean != skip_cmd
+        H.run_shell(mut_skip_clean, ws, env, expect_rc=0)
+        assert ann.exists() and pc.exists() and fp.exists()
+
+        # Narrow sibling under skip_trimming=true: same branch, narrow paths.
+        narrow_skip_plan, _ = H.plan_dry_run([
+            "--arg", "narrow_peak=true", "--arg", "skip_trimming=true"])
+        ncmd = H.run_rule(narrow_skip_plan, "peaks::ip_cleanup_narrow_S1_REP1")["command"]
+        npeak = ws / "results/bwa/merged_library/macs3/narrow_peak/S1_REP1_peaks.narrowPeak"
+        nann = ws / "results/bwa/merged_library/macs3/narrow_peak/S1_REP1_peaks.annotatePeaks.txt"
+        npc = ws / "results/bwa/merged_library/macs3/narrow_peak/qc/S1_REP1.peak_count_mqc.tsv"
+        nfp = ws / "results/bwa/merged_library/macs3/narrow_peak/qc/S1_REP1.FRiP_mqc.tsv"
+        nfrip = ws / "results/bwa/merged_library/macs3/narrow_peak/qc/S1_REP1.FRiP.txt"
+        nmarker = qc / "S1_REP1.peak_cleanup_narrow.txt"
+        _write(npeak, "")
+        for p in (nann, npc, nfp, nfrip, nmarker):
+            _write(p, "STALE\n")
+        H.run_shell(ncmd, ws, env, expect_rc=0)
+        assert nmarker.read_text().strip() == "ok"
+        assert npeak.exists() and nfrip.exists()
+        assert not nann.exists() and not npc.exists() and not nfp.exists()
+        # mutation: disabled empty-peak cleanup leaves narrow stale outputs.
+        _write(nann, "STALE\n")
+        _write(npc, "STALE\n")
+        _write(nfp, "STALE\n")
+        nmut = ncmd.replace('if [ ! -s "$peak" ]; then', "if false; then", 1)
+        assert nmut != ncmd
+        H.run_shell(nmut, ws, env, expect_rc=0)
+        assert nann.exists() and npc.exists() and nfp.exists()
+
 
 # ---------------------------------------------------------------------------
 # P3-2 deseq2_vst true/false/invalid across all four shells
@@ -1475,10 +1538,12 @@ def real_engine_aligner_retained_gates_and_mutations():
 @test
 def all_zero_aggregate_gate_shells_truth_tables_failclosed_and_mutations():
     """Direct executed shell tests for peak_aggregate_gate (broad) and
-    peak_aggregate_gate_narrow: marker 0 + stale aggregate cleanup when no
-    eligible non-empty peaks remain, marker 1 when one remains, peak_status
-    filtering (status 0 ignored; invalid status and missing eligible peak fail
-    closed), skip_trimming branch, and mutations for eligibility and cleanup."""
+    peak_aggregate_gate_narrow: marker 0 + stale consensus/plot/annotation
+    cleanup when no eligible non-empty peaks remain (IGV session/files and
+    genome.fa are preserved because IGV still runs upstream-parity with empty
+    peak/consensus lists), marker 1 when one remains, peak_status filtering
+    (status 0 ignored; invalid status and missing eligible peak fail closed),
+    skip_trimming branch, and mutations for eligibility and cleanup."""
 
     def check_mode(plan, gate_name, mode, tmpdir):
         ws, bin_dir, env = _setup(tmpdir)
@@ -1497,13 +1562,15 @@ def all_zero_aggregate_gate_shells_truth_tables_failclosed_and_mutations():
             ws / base / "qc/macs3_annotatePeaks.summary.txt",
             ws / base / "qc/macs3_annotatePeaks.plots.pdf",
             ws / base / "qc/macs3_annotatePeaks.summary_mqc.tsv",
+        ]
+        preserved = [
             ws / "results/igv" / ("%s_peak" % mode) / "igv_session.xml",
             ws / "results/igv" / ("%s_peak" % mode) / "igv_files_orig.txt",
             ws / "results/genome/genome.fa",
         ]
         s0 = Path(peaks[0]).name[:-len(suffix)]
         s1 = Path(peaks[1]).name[:-len(suffix)]
-        for p in stale:
+        for p in stale + preserved:
             _write(p, "STALE\n")
         for p in peaks:
             _write(ws / p, "")
@@ -1513,6 +1580,9 @@ def all_zero_aggregate_gate_shells_truth_tables_failclosed_and_mutations():
         assert marker.read_text(encoding="utf-8").strip() == "0", (mode, marker.read_text())
         for p in stale:
             assert not p.exists(), (mode, "stale aggregate output survived", str(p))
+        for p in preserved:
+            assert p.exists() and p.read_text(encoding="utf-8") == "STALE\n", (
+                mode, "aggregate gate must preserve IGV/genome for upstream-parity all-zero IGV", str(p))
 
         # One eligible non-empty peak keeps status 1 and does not clean outputs.
         _write(ws / peaks[0], "chr1\t1\t10\t0\t.\n")
@@ -1720,11 +1790,12 @@ def multi_antibody_gate_shells_per_antibody_cleanup_and_mutations():
 def real_engine_all_zero_broad_stale_cleanup_and_gate_mutation():
     """Real-engine default broad path: a normal run followed by an all-zero
     MACS3 rerun on the same workspace completes (rc 0) like upstream: the
-    aggregate marker is 0, stale consensus/plot/annotation/IGV outputs are
-    cleaned, MultiQC/workflow summary/BAMs/FRiP succeed. Mutating the consensus
-    marker when gate from > 0 to >= 0 makes consensus run on all-zero peaks and
-    fail closed, proving the gate is what prevents the upstream-divergent
-    abort."""
+    aggregate marker is 0, stale consensus/plot/annotation outputs are cleaned,
+    IGV still runs with bigWigs and empty peak/consensus lists (publishing a
+    valid bigWig-only session + genome.fa), MultiQC/workflow summary/BAMs/FRiP
+    succeed. Mutating the consensus marker when gate from > 0 to >= 0 makes
+    consensus run on all-zero peaks and fail closed, proving the gate is what
+    prevents a divergent abort."""
     targets = (
         "report::multiqc",
         "report::igv",
@@ -1759,8 +1830,6 @@ def real_engine_all_zero_broad_stale_cleanup_and_gate_mutation():
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt",
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf",
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
-            "results/igv/broad_peak/igv_session.xml",
-            "results/igv/broad_peak/igv_files_orig.txt",
             "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.annotatePeaks.txt",
             "results/bwa/merged_library/macs3/broad_peak/S1_REP2_peaks.annotatePeaks.txt",
             "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.peak_count_mqc.tsv",
@@ -1777,8 +1846,24 @@ def real_engine_all_zero_broad_stale_cleanup_and_gate_mutation():
             "results/multiqc/workflow_summary_mqc.yaml",
             "results/bwa/merged_library/deepTools/plotProfile/"
             "S1_REP1.mLb.clN.plotHeatmap.pdf",
+            "results/igv/broad_peak/igv_session.xml",
+            "results/igv/broad_peak/igv_files_orig.txt",
+            "results/genome/genome.fa",
         ):
             assert rel(keep).stat().st_size > 0, ("remaining consumer failed", keep)
+        # Upstream parity: IGV runs even when all peaks/consensus are empty,
+        # listing only the surviving bigWigs plus the genome FASTA.
+        igv_zero = _read(rel("results/igv/broad_peak/igv_files_orig.txt"))
+        expected_igv_zero = [
+            "results/bwa/merged_library/bigwig/S1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S1_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP2.mLb.clN.bigWig",
+        ]
+        assert [ln.split("\t")[0] for ln in igv_zero.splitlines()] == expected_igv_zero, igv_zero
+        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"), 4)
+        assert rel("results/genome/genome.fa").read_bytes() == rel(
+            "test/fixtures/references/genome.fa").read_bytes()
         for ip in ("S1_REP1", "S1_REP2"):
             assert _read(rel("results/trimgalore/qc/%s.peak_status.txt" % ip)).strip() == "1"
             assert _read(rel("results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP.txt" % ip)) == "%s\t0\n" % ip
@@ -1810,9 +1895,11 @@ def real_engine_all_zero_broad_stale_cleanup_and_gate_mutation():
 @test
 def real_engine_all_zero_narrow():
     """Real-engine narrow_peak all-zero run completes like upstream: narrow
-    aggregate marker 0, narrow consensus/plot/IGV outputs absent, MultiQC/BAMs/
-    FRiP still succeed, and the broad chain stays inactive. Mutating the
-    narrow consensus frontend marker gate makes the all-zero run fail closed."""
+    aggregate marker 0, narrow consensus/plot outputs absent, IGV still runs
+    with bigWigs + genome and empty peak/consensus lists (valid bigWig-only
+    session), MultiQC/BAMs/FRiP still succeed, and the broad chain stays
+    inactive. Mutating the narrow consensus frontend marker gate makes the
+    all-zero run fail closed."""
     targets = (
         "report::multiqc_narrow",
         "report::igv_narrow",
@@ -1836,15 +1923,27 @@ def real_engine_all_zero_narrow():
             "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt",
             "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf",
             "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv",
-            "results/igv/narrow_peak/igv_session.xml",
-            "results/igv/narrow_peak/igv_files_orig.txt",
         ):
             assert not rel(gone).exists(), ("narrow all-zero output survived", gone)
         for keep in (
             "results/multiqc/narrow_peak/multiqc_report.html",
             "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+            "results/igv/narrow_peak/igv_session.xml",
+            "results/igv/narrow_peak/igv_files_orig.txt",
+            "results/genome/genome.fa",
         ):
             assert rel(keep).stat().st_size > 0, ("narrow remaining consumer failed", keep)
+        igv_zero = _read(rel("results/igv/narrow_peak/igv_files_orig.txt"))
+        expected_igv_zero = [
+            "results/bwa/merged_library/bigwig/S1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S1_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP2.mLb.clN.bigWig",
+        ]
+        assert [ln.split("\t")[0] for ln in igv_zero.splitlines()] == expected_igv_zero, igv_zero
+        H.assert_igv_resources_exist(rel("results/igv/narrow_peak/igv_session.xml"), 4)
+        assert rel("results/genome/genome.fa").read_bytes() == rel(
+            "test/fixtures/references/genome.fa").read_bytes()
         assert _read(rel("results/bwa/merged_library/macs3/narrow_peak/qc/S1_REP1.FRiP.txt")) == "S1_REP1\t0\n"
         assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus").exists()
 
@@ -1879,9 +1978,10 @@ def real_engine_all_zero_multi_partial_and_stale_rerun():
     """Real-engine multi-antibody mode: partial all-zero (one antibody has no
     non-empty peaks) keeps the surviving antibody's consensus/featureCounts/IGV
     while cleaning only the zero-peak antibody; a following all-zero rerun on
-    the same workspace completes, cleans the remaining stale consensus/plot/IGV
-    outputs, and mutating the per-antibody consensus marker gate makes the
-    all-zero frontend run and fail closed."""
+    the same workspace completes, cleans the remaining stale consensus/plot
+    outputs, and IGV runs upstream-parity with bigWigs and empty peak/consensus
+    lists (valid bigWig-only session + genome). Mutating the per-antibody
+    consensus marker gate makes the all-zero frontend run and fail closed."""
     targets = (
         "report::multiqc_multi",
         "report::igv_multi",
@@ -1912,7 +2012,8 @@ def real_engine_all_zero_multi_partial_and_stale_rerun():
         igv_files = _read(rel("results/igv/broad_peak/igv_files_orig.txt"))
         assert "consensus/H3K27ac/H3K27ac.consensus_peaks.bed" in igv_files, igv_files
         assert "consensus/H3K4me3/H3K4me3.consensus_peaks.bed" not in igv_files, igv_files
-        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"))
+        # 8 bigWigs + 2 surviving S2 peaks + H3K27ac consensus
+        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"), 11)
         assert rel("results/multiqc/broad_peak/multiqc_report.html").stat().st_size > 0
         # Plots use the surviving H3K27ac peaks during the partial run and are
         # stale-cleaned once all antibodies drop to zero.
@@ -1936,16 +2037,32 @@ def real_engine_all_zero_multi_partial_and_stale_rerun():
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.plots.pdf",
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt",
             "results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf",
-            "results/igv/broad_peak/igv_session.xml",
-            "results/igv/broad_peak/igv_files_orig.txt",
         ):
             assert not rel(gone).exists(), ("multi all-zero stale output survived", gone)
         for keep in (
             "results/multiqc/broad_peak/multiqc_report.html",
             "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
             "results/bwa/merged_library/S2_REP1.mLb.clN.sorted.bam",
+            "results/igv/broad_peak/igv_session.xml",
+            "results/igv/broad_peak/igv_files_orig.txt",
+            "results/genome/genome.fa",
         ):
             assert rel(keep).stat().st_size > 0, ("multi remaining consumer failed", keep)
+        igv_zero = _read(rel("results/igv/broad_peak/igv_files_orig.txt"))
+        expected_igv_zero = [
+            "results/bwa/merged_library/bigwig/S1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S1_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S2_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S2_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C2_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C2_REP2.mLb.clN.bigWig",
+        ]
+        assert [ln.split("\t")[0] for ln in igv_zero.splitlines()] == expected_igv_zero, igv_zero
+        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"), 8)
+        assert rel("results/genome/genome.fa").read_bytes() == rel(
+            "test/fixtures/references/genome.fa").read_bytes()
 
         # Mutation: remove per-antibody marker > 0 gate; consensus runs on
         # all-zero peaks and fails closed.
@@ -1973,6 +2090,112 @@ def real_engine_all_zero_multi_partial_and_stale_rerun():
 
 
 @test
+def real_engine_skip_trimming_zero_peak_stale_rerun_and_mutations():
+    """Real-engine skip_trimming=true path: a normal run followed by an
+    all-zero MACS3 rerun on the same workspace completes (rc 0) without any
+    peak_status markers (peak_input_gate is skipped). ip_cleanup still runs
+    via the header asset, clears stale per-sample annotatePeaks/peak_count_mqc/
+    FRiP_mqc outputs, FRiP becomes 0, consensus/plots are cleaned, and IGV
+    publishes a valid bigWig-only session + genome. Mutating ip_cleanup's
+    empty-peak cleanup branch off leaves stale outputs on the rerun."""
+    targets = (
+        "report::multiqc",
+        "report::igv",
+        "report::multiqc_workflow_summary",
+        "peaks::plot_macs3_qc",
+        "peaks::plot_homer_annotatepeaks",
+        "consensus::macs3_consensus",
+    )
+    extra_args = ["--arg", "skip_trimming=true"]
+    with tempfile.TemporaryDirectory(prefix="chip-real-skipzero-") as tmp:
+        ws, env, proc = H.run_real_engine(
+            tmp, targets=targets, extra_args=extra_args)
+        assert proc.returncode == 0
+        rel = lambda p: ws / p
+        qc = rel("results/trimgalore/qc")
+        assert not (qc / "S1_REP1.peak_status.txt").exists()
+        assert not (qc / "S1_REP2.peak_status.txt").exists()
+        assert _read(qc / "peak_aggregate_broad_status.txt").strip() == "1"
+        for ip in ("S1_REP1", "S1_REP2"):
+            assert rel("results/trimgalore/qc/%s.peak_cleanup_broad.txt" % ip).stat().st_size > 0
+            ann = "results/bwa/merged_library/macs3/broad_peak/%s_peaks.annotatePeaks.txt" % ip
+            pc = "results/bwa/merged_library/macs3/broad_peak/qc/%s.peak_count_mqc.tsv" % ip
+            fp = "results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP_mqc.tsv" % ip
+            for p in (ann, pc, fp):
+                assert rel(p).stat().st_size > 0, ("skip_trimming initial output missing", p)
+            assert _read(rel("results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP.txt" % ip)) == "%s\t1\n" % ip
+        assert rel("results/bwa/merged_library/macs3/broad_peak/consensus/H3K4me3/H3K4me3.consensus_peaks.bed").stat().st_size > 0
+        assert rel("results/igv/broad_peak/igv_session.xml").stat().st_size > 0
+
+        # All-zero rerun on the same workspace under skip_trimming=true.
+        ws2, env2, proc2 = H.run_real_engine(
+            tmp, ws=ws, targets=targets, extra_args=extra_args,
+            env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert ws2 == ws and proc2.returncode == 0
+        assert not (qc / "S1_REP1.peak_status.txt").exists()
+        assert _read(qc / "peak_aggregate_broad_status.txt").strip() == "0"
+        for ip in ("S1_REP1", "S1_REP2"):
+            assert rel("results/trimgalore/qc/%s.peak_cleanup_broad.txt" % ip).stat().st_size > 0
+            assert rel("results/bwa/merged_library/macs3/broad_peak/%s_peaks.broadPeak" % ip).stat().st_size == 0
+            assert _read(rel("results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP.txt" % ip)) == "%s\t0\n" % ip
+            for stale in (
+                "results/bwa/merged_library/macs3/broad_peak/%s_peaks.annotatePeaks.txt" % ip,
+                "results/bwa/merged_library/macs3/broad_peak/qc/%s.peak_count_mqc.tsv" % ip,
+                "results/bwa/merged_library/macs3/broad_peak/qc/%s.FRiP_mqc.tsv" % ip,
+            ):
+                assert not rel(stale).exists(), (
+                    "skip_trimming zero-peak rerun left stale output", stale)
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/consensus").exists()
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.summary.txt").exists()
+        assert not rel("results/bwa/merged_library/macs3/broad_peak/qc/macs3_peak.plots.pdf").exists()
+        for keep in (
+            "results/igv/broad_peak/igv_session.xml",
+            "results/igv/broad_peak/igv_files_orig.txt",
+            "results/genome/genome.fa",
+            "results/multiqc/broad_peak/multiqc_report.html",
+        ):
+            assert rel(keep).stat().st_size > 0, ("skip_trimming remaining consumer failed", keep)
+        igv_zero = _read(rel("results/igv/broad_peak/igv_files_orig.txt"))
+        expected_igv_zero = [
+            "results/bwa/merged_library/bigwig/S1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/S1_REP2.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP1.mLb.clN.bigWig",
+            "results/bwa/merged_library/bigwig/C1_REP2.mLb.clN.bigWig",
+        ]
+        assert [ln.split("\t")[0] for ln in igv_zero.splitlines()] == expected_igv_zero, igv_zero
+        H.assert_igv_resources_exist(rel("results/igv/broad_peak/igv_session.xml"), 4)
+        assert rel("results/genome/genome.fa").read_bytes() == rel(
+            "test/fixtures/references/genome.fa").read_bytes()
+
+        # Mutation: disable the empty-peak cleanup branch in ip_cleanup, reseed
+        # stale zero-peak outputs, and rerun. The run stays rc 0 but the stale
+        # annotation/MQC files survive, proving the cleanup branch is load-bearing.
+        mod = ws / "modules" / "peaks.oxoflow"
+        text = mod.read_text(encoding="utf-8")
+        old_branch = (
+            'if [ ! -s "$peak" ]; then\n'
+            '        rm -f "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.annotatePeaks.txt"')
+        assert text.count(old_branch) == 1
+        mod.write_text(text.replace(
+            old_branch, old_branch.replace('if [ ! -s "$peak" ]; then', "if false; then", 1), 1),
+            encoding="utf-8")
+        reseeded = (
+            "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.annotatePeaks.txt",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.peak_count_mqc.tsv",
+            "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP_mqc.tsv",
+        )
+        for stale in reseeded:
+            _write(rel(stale), "STALE\n")
+        ws3, env3, proc3 = H.run_real_engine(
+            tmp, ws=ws, targets=targets, extra_args=extra_args,
+            env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert ws3 == ws and proc3.returncode == 0
+        for stale in reseeded:
+            assert rel(stale).exists() and _read(rel(stale)) == "STALE\n", (
+                "skip_trimming cleanup mutation was not detected", stale)
+
+
+@test
 def docs_and_metadata_audit_claims_guard():
     readme = (H.ROOT / "README.md").read_text(encoding="utf-8")
     for needle in (
@@ -1993,6 +2216,9 @@ def docs_and_metadata_audit_claims_guard():
         "all-zero-peak broad, narrow or multi-antibody run completes",
         "peak_aggregate_gate",
         "peak_consensus_gate_multi",
+        "IGV runs with empty peak/consensus lists",
+        "bigWig-only `igv_session.xml`",
+        "skip_trimming=true",
         "non-negative integer",
         "tracks::khmer",
         "report::multiqc_workflow_summary",
@@ -2000,12 +2226,29 @@ def docs_and_metadata_audit_claims_guard():
         assert needle in readme, ("README missing audit statement: %r" % needle)
     assert "if every IP sample has zero peaks, the aggregate plot rules fail closed" not in readme
     assert "Picard reference rules" not in readme
+    # Reject the old inaccurate IGV-skip claims corrected by the second re-review.
+    for stale_claim in (
+        "aggregate gates skip IGV",
+        "upstream emits no consensus/plot/IGV work",
+        "plot and IGV rules skip via their marker",
+        "aggregate gates skip IGV when no eligible non-empty peaks remain",
+    ):
+        assert stale_claim not in readme, ("stale README claim survived: %r" % stale_claim)
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
     assert meta.get("rule_count") == 93, meta.get("rule_count")
     assert meta.get("installation", {}).get("engine") == "oxo-flow >= 0.38.1"
+    scope = meta.get("scope", [])
+    assert len(scope) == len(set(scope)) == meta["rule_count"], (
+        len(scope), len(set(scope)), meta["rule_count"])
+    for gate_name in ("peak_aggregate_gate", "peak_aggregate_gate_narrow",
+                      "peak_consensus_gate_multi", "peak_consensus_gate_multi_narrow"):
+        assert gate_name in scope, ("metadata scope missing gate rule", gate_name)
     ci = (H.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "0.38.1" in ci and "381e45a3522f63b3a999715e6068f667c67d0e2dbe248d50b6c10425a9958e04" in ci
     assert "0.38.0" not in ci and "a8896481" not in ci
+    assert "base workflow timeout was 10 minutes" in ci
+    assert "25 minutes is too tight" not in ci
+    assert "timeout-minutes: 90" in ci
 
 
 def main():

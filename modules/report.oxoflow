@@ -13,7 +13,7 @@ description = "IGV session file and MultiQC report"
 
 [[rules]]
 name = "igv"
-description = "Create IGV session file (local nf-core/chipseq module)"
+description = "Create IGV session file (local nf-core/chipseq module, broad_peak mode; runs with empty peak/consensus lists upstream parity)"
 optional = "any"
 input = ["{config.fasta}"]
 output = [
@@ -61,10 +61,22 @@ done
 CONS="results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}"
 BED="$CONS/{config.antibody}.consensus_peaks.bed"
 if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups}" = "true" ] || [ "{config.replicates_exist}" = "true" ]; }; then
-    [ -s "$BED" ] || { echo "[chipseq] igv: consensus bed missing: $BED" >&2; exit 1; }
-    [ -s "$CONS/{config.antibody}.consensus_peaks.antibody.txt" ] || { echo "[chipseq] igv: missing antibody.txt beside consensus bed" >&2; exit 1; }
-    printf '%s\\t0,0,178\\n' "$BED" >> "$SCRATCH/consensus.igv.txt"
-    cat "$CONS/{config.antibody}.consensus_peaks.antibody.txt" >> "$SCRATCH/replace_paths.txt"
+    aggregate_status="results/trimgalore/qc/peak_aggregate_broad_status.txt"
+    skip_consensus="false"
+    if [ -e "$aggregate_status" ]; then
+        gsv=$(cat "$aggregate_status")
+        case "$gsv" in
+            0) skip_consensus="true" ;;
+            1) ;;
+            *) echo "[chipseq] igv: invalid aggregate gate status '$gsv' in $aggregate_status" >&2; exit 1 ;;
+        esac
+    fi
+    if [ "$skip_consensus" != "true" ]; then
+        [ -s "$BED" ] || { echo "[chipseq] igv: consensus bed missing: $BED" >&2; exit 1; }
+        [ -s "$CONS/{config.antibody}.consensus_peaks.antibody.txt" ] || { echo "[chipseq] igv: missing antibody.txt beside consensus bed" >&2; exit 1; }
+        printf '%s\\t0,0,178\\n' "$BED" >> "$SCRATCH/consensus.igv.txt"
+        cat "$CONS/{config.antibody}.consensus_peaks.antibody.txt" >> "$SCRATCH/replace_paths.txt"
+    fi
 fi
 cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.txt" > "$SCRATCH/igv_files_orig.txt"
 cp {config.fasta} "$SCRATCH/genome.fa"
@@ -75,7 +87,7 @@ python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/broad_peak/
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.
@@ -100,7 +112,7 @@ conda = "envs/python.yaml"
 
 [[rules]]
 name = "igv_narrow"
-description = "Create IGV session file (local nf-core/chipseq module, narrow_peak mode)"
+description = "Create IGV session file (local nf-core/chipseq module, narrow_peak mode; runs with empty peak/consensus lists upstream parity)"
 optional = "any"
 input = ["{config.fasta}"]
 output = [
@@ -148,10 +160,22 @@ done
 CONS="results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}"
 BED="$CONS/{config.antibody}.consensus_peaks.bed"
 if [ "{config.skip_consensus_peaks}" != "true" ] && { [ "{config.multiple_groups}" = "true" ] || [ "{config.replicates_exist}" = "true" ]; }; then
-    [ -s "$BED" ] || { echo "[chipseq] igv: consensus bed missing: $BED" >&2; exit 1; }
-    [ -s "$CONS/{config.antibody}.consensus_peaks.antibody.txt" ] || { echo "[chipseq] igv: missing antibody.txt beside consensus bed" >&2; exit 1; }
-    printf '%s\\t0,0,178\\n' "$BED" >> "$SCRATCH/consensus.igv.txt"
-    cat "$CONS/{config.antibody}.consensus_peaks.antibody.txt" >> "$SCRATCH/replace_paths.txt"
+    aggregate_status="results/trimgalore/qc/peak_aggregate_narrow_status.txt"
+    skip_consensus="false"
+    if [ -e "$aggregate_status" ]; then
+        gsv=$(cat "$aggregate_status")
+        case "$gsv" in
+            0) skip_consensus="true" ;;
+            1) ;;
+            *) echo "[chipseq] igv: invalid aggregate gate status '$gsv' in $aggregate_status" >&2; exit 1 ;;
+        esac
+    fi
+    if [ "$skip_consensus" != "true" ]; then
+        [ -s "$BED" ] || { echo "[chipseq] igv: consensus bed missing: $BED" >&2; exit 1; }
+        [ -s "$CONS/{config.antibody}.consensus_peaks.antibody.txt" ] || { echo "[chipseq] igv: missing antibody.txt beside consensus bed" >&2; exit 1; }
+        printf '%s\\t0,0,178\\n' "$BED" >> "$SCRATCH/consensus.igv.txt"
+        cat "$CONS/{config.antibody}.consensus_peaks.antibody.txt" >> "$SCRATCH/replace_paths.txt"
+    fi
 fi
 cat "$SCRATCH/bigwig.igv.txt" "$SCRATCH/peaks.igv.txt" "$SCRATCH/consensus.igv.txt" > "$SCRATCH/igv_files_orig.txt"
 cp {config.fasta} "$SCRATCH/genome.fa"
@@ -162,7 +186,7 @@ python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv
 [ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/narrow_peak/
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv"
 # depends_on intentionally excludes peaks::macs3_callpeak: rule-level edges would reach the
 # control callpeak instances, which are pruned from the DAG (wildcard.control == '') and block this rule.
 # Peak readiness comes through consensus::macs3_consensus and the ip_ids expand_inputs below.

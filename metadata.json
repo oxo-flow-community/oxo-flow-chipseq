@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "domain": "genomics",
   "tags": [
     "chip-seq",
@@ -90,6 +90,10 @@
     "multiqc_narrow_multi",
     "multiqc_workflow_summary",
     "pair_cleanup",
+    "peak_aggregate_gate",
+    "peak_aggregate_gate_narrow",
+    "peak_consensus_gate_multi",
+    "peak_consensus_gate_multi_narrow",
     "peak_input_gate",
     "phantompeakqualtools",
     "picard_collectmultiplemetrics",

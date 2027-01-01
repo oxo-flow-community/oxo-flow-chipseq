@@ -669,20 +669,34 @@ conda = "envs/r-peak-qc.yaml"
 # Remove stale peak-side outputs for an IP sample whose control/IP pair did
 # not survive the TrimGalore filter (peak_status=0), or whose MACS3 peak file
 # is empty (zero-peak sample: upstream drops it from HOMER/custom MultiQC/plot/
-# consensus/IGV, while keeping the BAM for featureCounts and FRiP=0 QC).
+# consensus; the IGV session still runs with bigWigs and an empty peak/
+# consensus list, while keeping the BAM for featureCounts and FRiP=0 QC).
 # Runs after MACS3 so a prior non-zero peak file cannot fool the empty check.
+# Also runs under skip_trimming=true (upstream skips the filter), defaulting
+# to an eligible sample without reading a peak_status marker, so a --rerun
+# leaves no stale per-sample annotation/MultiQC FRiP tables when peaks are
+# empty; the always-present header asset keeps optional="any" runnable.
 [[rules]]
 name = "ip_cleanup"
 description = "Remove stale peak-side outputs for control-drop/zero-peak IP samples (broad mode)"
 optional = "any"
-input = ["results/trimgalore/qc/{pair_id}.peak_status.txt"]
+input = [
+    "results/trimgalore/qc/{pair_id}.peak_status.txt",
+    "assets/multiqc/peak_count_header.txt",
+]
 output = ["results/trimgalore/qc/{pair_id}.peak_cleanup_broad.txt"]
 shell = """
 set -euo pipefail
 mkdir -p results/trimgalore/qc
 rm -f {output[0]}
-status=$(cat {input[0]})
-case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+if [ "{config.skip_trimming}" = "true" ]; then
+    status=1
+else
+    m="results/trimgalore/qc/{pair_id}.peak_status.txt"
+    [ -s "$m" ] || { echo "[chipseq] ip_cleanup: missing peak status $m" >&2; exit 1; }
+    status=$(cat "$m")
+    case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+fi
 if [ "$status" = "0" ]; then
     rm -f "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak" \\
         "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls" \\
@@ -704,7 +718,7 @@ else
 fi
 printf 'ok\\n' > {output[0]}
 """
-when = "!config.skip_trimming && !config.narrow_peak && wildcard.control != ''"
+when = "!config.narrow_peak && wildcard.control != ''"
 depends_on = ["macs3_callpeak"]
 
 [rules.resources]
@@ -718,14 +732,23 @@ conda = "envs/core.yaml"
 name = "ip_cleanup_narrow"
 description = "Remove stale peak-side outputs for control-drop/zero-peak IP samples (narrow mode)"
 optional = "any"
-input = ["results/trimgalore/qc/{pair_id}.peak_status.txt"]
+input = [
+    "results/trimgalore/qc/{pair_id}.peak_status.txt",
+    "assets/multiqc/peak_count_header.txt",
+]
 output = ["results/trimgalore/qc/{pair_id}.peak_cleanup_narrow.txt"]
 shell = """
 set -euo pipefail
 mkdir -p results/trimgalore/qc
 rm -f {output[0]}
-status=$(cat {input[0]})
-case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup_narrow: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+if [ "{config.skip_trimming}" = "true" ]; then
+    status=1
+else
+    m="results/trimgalore/qc/{pair_id}.peak_status.txt"
+    [ -s "$m" ] || { echo "[chipseq] ip_cleanup_narrow: missing peak status $m" >&2; exit 1; }
+    status=$(cat "$m")
+    case "$status" in 0|1) ;; *) echo "[chipseq] ip_cleanup_narrow: invalid peak status '$status' for {pair_id}" >&2; exit 1 ;; esac
+fi
 if [ "$status" = "0" ]; then
     rm -f "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak" \\
         "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.xls" \\
@@ -748,7 +771,7 @@ else
 fi
 printf 'ok\\n' > {output[0]}
 """
-when = "!config.skip_trimming && config.narrow_peak && wildcard.control != ''"
+when = "config.narrow_peak && wildcard.control != ''"
 depends_on = ["macs3_callpeak_narrow"]
 
 [rules.resources]
@@ -760,7 +783,7 @@ conda = "envs/core.yaml"
 
 [[rules]]
 name = "peak_aggregate_gate"
-description = "Gate consensus/plot/IGV aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain (broad mode)"
+description = "Gate consensus/plot aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain; IGV still runs with empty peaks/consensus (broad mode)"
 optional = "any"
 input = ["assets/multiqc/peak_count_header.txt"]
 output = ["results/trimgalore/qc/peak_aggregate_broad_status.txt"]
@@ -801,9 +824,6 @@ else
         results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary.txt \
         results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.plots.pdf \
         results/bwa/merged_library/macs3/broad_peak/qc/macs3_annotatePeaks.summary_mqc.tsv
-    rm -f results/igv/broad_peak/igv_session.xml \
-        results/igv/broad_peak/igv_files_orig.txt \
-        results/genome/genome.fa
     printf '0\\n' > "$SCRATCH/status.txt"
 fi
 [ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_aggregate_gate produced no aggregate status" >&2; exit 1; }
@@ -819,7 +839,7 @@ conda = "envs/core.yaml"
 
 [[rules]]
 name = "peak_aggregate_gate_narrow"
-description = "Gate consensus/plot/IGV aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain (narrow mode)"
+description = "Gate consensus/plot aggregate rules on surviving non-empty peaks and clean stale aggregate outputs when none remain; IGV still runs with empty peaks/consensus (narrow mode)"
 optional = "any"
 input = ["assets/multiqc/peak_count_header.txt"]
 output = ["results/trimgalore/qc/peak_aggregate_narrow_status.txt"]
@@ -860,9 +880,6 @@ else
         results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt \
         results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf \
         results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary_mqc.tsv
-    rm -f results/igv/narrow_peak/igv_session.xml \
-        results/igv/narrow_peak/igv_files_orig.txt \
-        results/genome/genome.fa
     printf '0\\n' > "$SCRATCH/status.txt"
 fi
 [ -s "$SCRATCH/status.txt" ] || { echo "[chipseq] peak_aggregate_gate_narrow produced no aggregate status" >&2; exit 1; }

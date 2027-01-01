@@ -10,8 +10,10 @@ jobs:
     # The branch-complete suite includes the real-engine default/zero-peak/
     # control-drop/multi-library/all-zero broad+narrow+multi runs
     # (test_audit_fixes.py) and plan-heavy shell/review suites;
-    # runtime-reader when gates on oxo-flow 0.38.1 add planner overhead, so
-    # 25 minutes is too tight for the expanded full matrix.
+    # runtime-reader when gates on oxo-flow 0.38.1 add planner overhead. The
+    # base workflow timeout was 10 minutes, too tight for this expanded full
+    # matrix; allow 90 minutes (observed exact-head CI runs were ~18-28
+    # minutes on the pinned, checksum-verified Linux release binary).
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
