@@ -84,7 +84,6 @@ cp {config.fasta} "$SCRATCH/genome.fa"
 mv "$SCRATCH/genome.fa" {output[2]}
 python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../../'
 [ -s "$SCRATCH/igv_session.xml" ] || { echo "[chipseq] igv did not produce igv_session.xml" >&2; exit 1; }
-[ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/broad_peak/
 """
 when = "!config.multi_antibody && !config.narrow_peak && !config.skip_igv"
@@ -183,7 +182,6 @@ cp {config.fasta} "$SCRATCH/genome.fa"
 mv "$SCRATCH/genome.fa" {output[2]}
 python3 scripts/igv_files_to_session.py "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" "$SCRATCH/replace_paths.txt" ../../genome/genome.fa --path_prefix '../../../'
 [ -s "$SCRATCH/igv_session.xml" ] || { echo "[chipseq] igv did not produce igv_session.xml" >&2; exit 1; }
-[ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "[chipseq] igv produced an empty file list" >&2; exit 1; }
 mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/narrow_peak/
 """
 when = "!config.multi_antibody && config.narrow_peak && !config.skip_igv"

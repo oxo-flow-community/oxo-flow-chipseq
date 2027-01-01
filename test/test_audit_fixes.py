@@ -16,6 +16,7 @@ import stat
 import sys
 import tempfile
 import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2196,6 +2197,216 @@ def real_engine_skip_trimming_zero_peak_stale_rerun_and_mutations():
 
 
 @test
+def real_engine_all_dropped_genome_only_broad_narrow_multi_and_mutations():
+    """Real-engine all-libraries-dropped runs (every pair fails
+    min_trimmed_reads): trim_filter writes status 0, peak_input_gate writes
+    peak_status 0, aggregate/consensus gates write 0, and no bigWigs are
+    produced. Upstream parity: IGV still runs with empty bigWig/peak/consensus
+    lists and publishes a valid genome-only igv_session.xml (empty Resources
+    and Panel tracks) plus genome.fa; the run completes rc 0. Covers broad,
+    narrow, multi-antibody and narrow+multi-antibody modes; restoring the old
+    non-empty igv_files_orig.txt guard makes each run fail closed."""
+    fixture_genome = (H.ROOT / "test/fixtures/references/genome.fa").read_bytes()
+    drop_env = {"STUB_TRIM_FILTERED_%s_LB" % pair: "10000" for pair in H.DEFAULT_PAIRS}
+    cases = (
+        {
+            "name": "broad",
+            "extra_args": [],
+            "targets": ("report::multiqc", "report::igv"),
+            "igv_rule": "report::igv",
+            "subdir": "broad_peak",
+            "module": "modules/report.oxoflow",
+            "multiqc": "results/multiqc/broad_peak/multiqc_report.html",
+            "pairs": tuple(H.DEFAULT_PAIRS[:4]),
+            "ips": tuple(H.DEFAULT_IPS[:2]),
+            "markers": ("results/trimgalore/qc/peak_aggregate_broad_status.txt",),
+            "guard_echo": "[chipseq] igv produced an empty file list",
+        },
+        {
+            "name": "narrow",
+            "extra_args": ["--arg", "narrow_peak=true"],
+            "targets": ("report::multiqc_narrow", "report::igv_narrow"),
+            "igv_rule": "report::igv_narrow",
+            "subdir": "narrow_peak",
+            "module": "modules/report.oxoflow",
+            "multiqc": "results/multiqc/narrow_peak/multiqc_report.html",
+            "pairs": tuple(H.DEFAULT_PAIRS[:4]),
+            "ips": tuple(H.DEFAULT_IPS[:2]),
+            "markers": ("results/trimgalore/qc/peak_aggregate_narrow_status.txt",),
+            "guard_echo": "[chipseq] igv produced an empty file list",
+        },
+        {
+            "name": "multi",
+            "extra_args": ["--profile", "multi_antibody"],
+            "targets": ("report::multiqc_multi", "report::igv_multi"),
+            "igv_rule": "report::igv_multi",
+            "subdir": "broad_peak",
+            "module": "modules/report_multi.oxoflow",
+            "multiqc": "results/multiqc/broad_peak/multiqc_report.html",
+            "pairs": tuple(H.DEFAULT_PAIRS),
+            "ips": tuple(H.DEFAULT_IPS),
+            "markers": (
+                "results/trimgalore/qc/peak_aggregate_broad_status.txt",
+                "results/trimgalore/qc/peak_consensus_broad_H3K4me3.txt",
+                "results/trimgalore/qc/peak_consensus_broad_H3K27ac.txt",
+            ),
+            "guard_echo": "[chipseq] igv_multi produced an empty file list",
+        },
+        {
+            "name": "narrow_multi",
+            "extra_args": ["--profile", "multi_antibody", "--arg", "narrow_peak=true"],
+            "targets": ("report::multiqc_narrow_multi", "report::igv_narrow_multi"),
+            "igv_rule": "report::igv_narrow_multi",
+            "subdir": "narrow_peak",
+            "module": "modules/report_multi.oxoflow",
+            "multiqc": "results/multiqc/narrow_peak/multiqc_report.html",
+            "pairs": tuple(H.DEFAULT_PAIRS),
+            "ips": tuple(H.DEFAULT_IPS),
+            "markers": (
+                "results/trimgalore/qc/peak_aggregate_narrow_status.txt",
+                "results/trimgalore/qc/peak_consensus_narrow_H3K4me3.txt",
+                "results/trimgalore/qc/peak_consensus_narrow_H3K27ac.txt",
+            ),
+            "guard_echo": "[chipseq] igv_multi produced an empty file list",
+        },
+    )
+    with tempfile.TemporaryDirectory(prefix="chip-real-alldrop-") as tmp:
+        for case in cases:
+            name = case["name"]
+            root = Path(tmp) / name
+            ws, env, proc = H.run_real_engine(
+                root, targets=case["targets"], extra_args=case["extra_args"],
+                env_extra=drop_env)
+            assert proc.returncode == 0
+            rel = lambda p, ws=ws: ws / p
+            for pair in case["pairs"]:
+                assert _read(rel("results/trimgalore/qc/%s.status.txt" % pair)).strip() == "0", (name, pair)
+            for ip in case["ips"]:
+                assert _read(rel("results/trimgalore/qc/%s.peak_status.txt" % ip)).strip() == "0", (name, ip)
+            for marker in case["markers"]:
+                assert _read(rel(marker)).strip() == "0", (name, marker, _read(rel(marker)))
+            bw_dir = rel("results/bwa/merged_library/bigwig")
+            assert not bw_dir.exists() or not list(bw_dir.glob("*.bigWig")), (
+                name, "all-dropped run produced a bigWig")
+            xml = rel("results/igv/%s/igv_session.xml" % case["subdir"])
+            orig = rel("results/igv/%s/igv_files_orig.txt" % case["subdir"])
+            assert orig.exists() and _read(orig) == "", (
+                name, "all-dropped igv_files_orig.txt must be empty")
+            resources, genome = H.assert_igv_resources_exist(xml, 0)
+            assert resources == [], (name, resources)
+            assert genome == "../../genome/genome.fa", (name, genome)
+            root_xml = ET.parse(str(xml)).getroot()
+            assert root_xml.findall("./Resources/Resource") == [], name
+            assert root_xml.findall("./Panel/Track") == [], name
+            assert rel("results/genome/genome.fa").read_bytes() == fixture_genome, name
+            assert rel(case["multiqc"]).stat().st_size > 0, (
+                name, "MultiQC report missing after all-dropped run")
+
+            # Mutation: restoring the removed non-empty file-list guard must
+            # make the all-dropped IGV rule fail closed.
+            mod_path = rel(case["module"])
+            text = mod_path.read_text(encoding="utf-8")
+            marker = (
+                'mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" '
+                "results/igv/%s/" % case["subdir"])
+            assert marker in text, (name, marker)
+            guard = (
+                '[ -s "$SCRATCH/igv_files_orig.txt" ] || '
+                '{ echo "%s" >&2; exit 1; }\n' % case["guard_echo"])
+            mod_path.write_text(text.replace(marker, guard + marker, 1), encoding="utf-8")
+            try:
+                H.run_real_engine(
+                    root, ws=ws, targets=(case["igv_rule"],),
+                    extra_args=case["extra_args"], env_extra=drop_env)
+            except AssertionError as exc:
+                msg = str(exc)
+                assert ("produced an empty file list" in msg or
+                        case["igv_rule"] in msg or "report::igv" in msg), (
+                    name, msg[-3000:])
+            else:
+                raise AssertionError(
+                    "%s: restored empty IGV file-list guard did not fail the run" % name)
+
+
+@test
+def real_engine_all_zero_narrow_multi_and_mutations():
+    """Real-engine narrow_peak + multi_antibody all-zero peaks: per-antibody
+    peak_consensus_narrow_* markers write 0, consensus outputs are cleaned,
+    igv_narrow_multi runs with the 8 surviving bigWigs and empty peak/
+    consensus lists (valid bigWig-only session + genome), MultiQC narrow multi
+    succeeds; mutating the narrow multi consensus marker > 0 gate fails closed."""
+    targets = (
+        "report::multiqc_narrow_multi",
+        "report::igv_narrow_multi",
+        "peaks::plot_macs3_qc_narrow",
+        "peaks::plot_homer_annotatepeaks_narrow",
+        "consensus::macs3_consensus_narrow_multi_H3K4me3",
+        "consensus::macs3_consensus_narrow_multi_H3K27ac",
+    )
+    extra_args = ["--profile", "multi_antibody", "--arg", "narrow_peak=true"]
+    with tempfile.TemporaryDirectory(prefix="chip-real-zero-narrow-multi-") as tmp:
+        ws, env, proc = H.run_real_engine(
+            tmp, targets=targets, extra_args=extra_args,
+            env_extra={"STUB_MACS3_EMPTY": "1"})
+        assert proc.returncode == 0
+        rel = lambda p: ws / p
+        qc = rel("results/trimgalore/qc")
+        assert _read(qc / "peak_aggregate_narrow_status.txt").strip() == "0"
+        for ab in ("H3K4me3", "H3K27ac"):
+            assert _read(qc / ("peak_consensus_narrow_%s.txt" % ab)).strip() == "0", ab
+        assert not rel("results/bwa/merged_library/macs3/narrow_peak/consensus").exists()
+        for gone in (
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.summary.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_peak.plots.pdf",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.summary.txt",
+            "results/bwa/merged_library/macs3/narrow_peak/qc/macs3_annotatePeaks.plots.pdf",
+        ):
+            assert not rel(gone).exists(), ("narrow multi all-zero output survived", gone)
+        for keep in (
+            "results/multiqc/narrow_peak/multiqc_report.html",
+            "results/bwa/merged_library/S1_REP1.mLb.clN.sorted.bam",
+            "results/igv/narrow_peak/igv_session.xml",
+            "results/igv/narrow_peak/igv_files_orig.txt",
+            "results/genome/genome.fa",
+        ):
+            assert rel(keep).stat().st_size > 0, ("narrow multi remaining consumer failed", keep)
+        igv_zero = _read(rel("results/igv/narrow_peak/igv_files_orig.txt"))
+        expected_igv_zero = [
+            "results/bwa/merged_library/bigwig/%s.mLb.clN.bigWig" % p
+            for p in ("S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                      "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2")
+        ]
+        assert [ln.split("\t")[0] for ln in igv_zero.splitlines()] == expected_igv_zero, igv_zero
+        H.assert_igv_resources_exist(rel("results/igv/narrow_peak/igv_session.xml"), 8)
+        assert rel("results/genome/genome.fa").read_bytes() == rel(
+            "test/fixtures/references/genome.fa").read_bytes()
+
+        # Mutation: remove the narrow multi per-antibody marker > 0 gate from
+        # the consensus frontend; consensus runs on all-zero peaks and fails.
+        cons = ws / "modules" / "consensus_multi.oxoflow"
+        text = cons.read_text(encoding="utf-8")
+        old_when = (
+            'when = "config.multi_antibody && config.narrow_peak && '
+            '!config.skip_consensus_peaks && (config.multiple_groups || '
+            "config.replicates_exist) && regex_extract('results/trimgalore/qc/"
+            "peak_consensus_narrow_{antibody}.txt', '^([0-9]+)$') > 0\""
+        )
+        assert old_when in text
+        cons.write_text(text.replace(
+            old_when, old_when.replace(" > 0\"", " >= 0\""), 1), encoding="utf-8")
+        try:
+            H.run_real_engine(
+                tmp, ws=ws, targets=targets, extra_args=extra_args,
+                env_extra={"STUB_MACS3_EMPTY": "1"})
+        except AssertionError as exc:
+            msg = str(exc)
+            assert "macs3_consensus" in msg or "consensus::" in msg, msg[-2500:]
+        else:
+            raise AssertionError(
+                "narrow multi all-zero consensus gate mutation did not fail the run")
+
+
+@test
 def docs_and_metadata_audit_claims_guard():
     readme = (H.ROOT / "README.md").read_text(encoding="utf-8")
     for needle in (
@@ -2213,11 +2424,17 @@ def docs_and_metadata_audit_claims_guard():
         "read_length` default",
         "deseq2_vst` and unported upstream parameters",
         "test_audit_fixes.py",
-        "all-zero-peak broad, narrow or multi-antibody run completes",
+        "narrow+multi-antibody run completes like upstream",
         "peak_aggregate_gate",
         "peak_consensus_gate_multi",
-        "IGV runs with empty peak/consensus lists",
+        "IGV runs with whatever bigWig list survived",
+        "bigWig-only or genome-only",
         "bigWig-only `igv_session.xml`",
+        "valid genome-only `igv_session.xml`",
+        "empty `<Resources>` and `<Panel>` tracks",
+        "bigWigs iterate `config.pair_ids` and skip pairs with `status.txt=0`",
+        "deseq2_qc*` (`optional = true`) skip via",
+        "annotation/DESeq2 rules are `optional = true`",
         "skip_trimming=true",
         "non-negative integer",
         "tracks::khmer",
@@ -2226,12 +2443,16 @@ def docs_and_metadata_audit_claims_guard():
         assert needle in readme, ("README missing audit statement: %r" % needle)
     assert "if every IP sample has zero peaks, the aggregate plot rules fail closed" not in readme
     assert "Picard reference rules" not in readme
-    # Reject the old inaccurate IGV-skip claims corrected by the second re-review.
+    # Reject the old inaccurate IGV-skip and marker/status claims corrected by
+    # the second and third re-reviews.
     for stale_claim in (
         "aggregate gates skip IGV",
         "upstream emits no consensus/plot/IGV work",
         "plot and IGV rules skip via their marker",
         "aggregate gates skip IGV when no eligible non-empty peaks remain",
+        "bigWigs iterate `config.pair_ids` but skip pairs with `status.txt=0`",
+        "`subread_featurecounts*` and DESeq2 rules skip via their marker",
+        "annotation/DESeq2 rules stay non-optional",
     ):
         assert stale_claim not in readme, ("stale README claim survived: %r" % stale_claim)
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))

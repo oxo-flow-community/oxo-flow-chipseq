@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -465,9 +466,10 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
 @test
 def igv_all_zero_marker_shells_and_mutations():
     """Executed IGV shells for the upstream all-zero peak/consensus case:
-    aggregate marker 0 (broad/narrow) and per-antibody markers 0 (multi)
-    let IGV succeed with only bigWigs + genome; invalid markers fail closed,
-    and mutations that force consensus to be required or ignore marker 0 fail."""
+    aggregate marker 0 (broad/narrow) and per-antibody markers 0 (multi and
+    narrow+multi) let IGV succeed with only bigWigs + genome; invalid markers
+    fail closed, and mutations that force consensus to be required or ignore
+    marker 0 fail."""
     pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]
     ip_ids = ["S1_REP1", "S1_REP2"]
 
@@ -555,6 +557,115 @@ def igv_all_zero_marker_shells_and_mutations():
         _write(ws / "results/trimgalore/qc/peak_consensus_broad_H3K27ac.txt", "2\n")
         proc = H.run_shell(cmd, ws, env)
         assert proc.returncode != 0 and "invalid consensus gate status" in proc.stderr, proc.stderr
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-zero-narrow-multi-") as tmp:
+        pmn, _ = H.plan_dry_run([
+            "--profile", "multi_antibody", "--arg", "narrow_peak=true"])
+        ws, bin_dir, env = _setup(Path(tmp) / "narrow-multi")
+        pairs = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                 "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2"]
+        ips = ["S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"]
+        seed_bigwigs(ws, pairs)
+        for p in ips:
+            _write(ws / f"results/bwa/merged_library/macs3/narrow_peak/{p}_peaks.narrowPeak", "")
+        for ab in ("H3K4me3", "H3K27ac"):
+            _write(ws / f"results/trimgalore/qc/peak_consensus_narrow_{ab}.txt", "0\n")
+        cmd = H.run_rule(pmn, "report::igv_narrow_multi")["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        listed = _read(ws / "results/igv/narrow_peak/igv_files_orig.txt").splitlines()
+        assert len(listed) == 8 and all("bigwig/" in x for x in listed), listed
+        assert not any("_peaks." in x or "consensus" in x for x in listed), listed
+        H.assert_igv_resources_exist(ws / "results/igv/narrow_peak/igv_session.xml", 8)
+        assert (ws / "results/genome/genome.fa").stat().st_size > 0
+        # mutation: ignoring marker 0 requires the cleaned narrow consensus bed
+        old_zero = "0)\n                    # This antibody had no non-empty eligible peaks (upstream empty channel).\n                    continue\n                    ;;"
+        assert old_zero in cmd, cmd
+        mut = cmd.replace(old_zero, "0) ;;", 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "missing consensus bed for current antibody" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/narrow_peak/igv_session.xml").exists()
+        # invalid per-antibody marker fails closed and clears the session XML
+        _write(ws / "results/trimgalore/qc/peak_consensus_narrow_H3K27ac.txt", "2\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid consensus gate status" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/narrow_peak/igv_session.xml").exists()
+
+
+@test
+def igv_all_dropped_genome_only_shells_and_mutations():
+    """All pairs dropped by min_trimmed_reads leave every IGV input list empty.
+    Upstream passes empty lists to igv_files_to_session.py and publishes a valid
+    genome-only session plus genome.fa. Execute all four IGV shells (broad,
+    narrow, multi-antibody, narrow+multi-antibody), assert rc 0, empty
+    igv_files_orig.txt, valid genome-only XML with no resources/tracks and
+    genome bytes preserved; restoring the removed non-empty list guard must
+    fail closed."""
+    all_pairs = list(H.DEFAULT_PAIRS)
+    all_ips = list(H.DEFAULT_IPS)
+    fixture_genome = (H.ROOT / "test/fixtures/references/genome.fa").read_bytes()
+
+    def seed_all_dropped(ws, pairs, ips):
+        qc = ws / "results/trimgalore/qc"
+        for p in pairs:
+            _write(qc / f"{p}.status.txt", "0\n")
+        for p in ips:
+            _write(qc / f"{p}.peak_status.txt", "0\n")
+
+    def check_case(tmp, name, plan_args, rule_name, subdir, markers, guard_echo):
+        plan, _ = H.plan_dry_run(plan_args)
+        ws, bin_dir, env = _setup(Path(tmp) / name)
+        seed_all_dropped(ws, all_pairs, all_ips)
+        for rel, val in markers.items():
+            _write(ws / rel, val)
+        cmd = H.run_rule(plan, rule_name)["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        xml = ws / "results/igv" / subdir / "igv_session.xml"
+        orig = ws / "results/igv" / subdir / "igv_files_orig.txt"
+        assert orig.exists() and _read(orig) == "", (name, _read(orig))
+        resources, genome = H.assert_igv_resources_exist(xml, 0)
+        assert resources == [], (name, resources)
+        assert genome == "../../genome/genome.fa", (name, genome)
+        root = ET.parse(str(xml)).getroot()
+        assert root.findall("./Resources/Resource") == [], name
+        assert root.findall("./Panel/Track") == [], name
+        assert (ws / "results/genome/genome.fa").read_bytes() == fixture_genome, name
+        bigwig_dir = ws / "results/bwa/merged_library/bigwig"
+        assert not bigwig_dir.exists() or not list(bigwig_dir.glob("*.bigWig")), name
+        # mutation: restoring the removed non-empty file-list guard fails closed
+        marker = f'mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/{subdir}/'
+        assert marker in cmd, (name, marker)
+        guard = '[ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "%s" >&2; exit 1; }\n' % guard_echo
+        mut = cmd.replace(marker, guard + marker, 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "produced an empty file list" in proc.stderr, (
+            name, proc.returncode, proc.stderr)
+        assert not xml.exists(), (name, "failed guard left session XML behind")
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-alldropped-") as tmp:
+        check_case(
+            tmp, "broad", [], "report::igv", "broad_peak",
+            {"results/trimgalore/qc/peak_aggregate_broad_status.txt": "0\n"},
+            "[chipseq] igv produced an empty file list")
+        check_case(
+            tmp, "narrow", ["--arg", "narrow_peak=true"], "report::igv_narrow", "narrow_peak",
+            {"results/trimgalore/qc/peak_aggregate_narrow_status.txt": "0\n"},
+            "[chipseq] igv produced an empty file list")
+        check_case(
+            tmp, "multi", ["--profile", "multi_antibody"], "report::igv_multi", "broad_peak",
+            {"results/trimgalore/qc/peak_aggregate_broad_status.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_broad_H3K4me3.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_broad_H3K27ac.txt": "0\n"},
+            "[chipseq] igv_multi produced an empty file list")
+        check_case(
+            tmp, "narrow_multi",
+            ["--profile", "multi_antibody", "--arg", "narrow_peak=true"],
+            "report::igv_narrow_multi", "narrow_peak",
+            {"results/trimgalore/qc/peak_aggregate_narrow_status.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_narrow_H3K4me3.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_narrow_H3K27ac.txt": "0\n"},
+            "[chipseq] igv_multi produced an empty file list")
 
 
 @test
