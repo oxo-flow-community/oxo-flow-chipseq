@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,7 +64,7 @@ def _reads(bam_text, prefix="READ\t"):
 
 @test
 def multilibrary_read_provenance_and_numeric_merge():
-    plan, _ = H.plan_dry_run(["--arg", "library_ids=Lb,Lb2"])
+    plan, _ = H.plan_dry_run(["--arg", "library_ids=Lb,Lb2", "--arg", "min_trimmed_reads=1"])
     with tempfile.TemporaryDirectory(prefix="chip-multilib-") as tmp:
         ws, bin_dir, env = _setup(tmp)
         raw = ws / "test/fixtures/raw"
@@ -92,6 +93,12 @@ def multilibrary_read_provenance_and_numeric_merge():
             scmd = H.run_rule(plan, f"align::sort_align_library_{lib}_S1_REP1")["command"]
             H.run_shell(scmd, ws, env, expect_rc=0)
             assert (ws / f"results/bwa/library/S1_REP1.{lib}.sorted.bam").stat().st_size > 0
+        # Post-trim filter passes both libraries at threshold 1 and writes the
+        # sorted passing list the merge shell consumes.
+        tfcmd = H.run_rule(plan, "qc::trim_filter_S1_REP1")["command"]
+        H.run_shell(tfcmd, ws, env, expect_rc=0)
+        assert _read(ws / "results/trimgalore/qc/S1_REP1.passing_libraries.txt") == "Lb\nLb2\n"
+        assert _read(ws / "results/trimgalore/qc/S1_REP1.status.txt").strip() == "1"
         mcmd = H.run_rule(plan, "align::mergesamfiles_S1_REP1")["command"]
         H.run_shell(mcmd, ws, env, expect_rc=0)
         merged = _read(ws / "results/bwa/merged_library/S1_REP1.mLb.sorted.bam")
@@ -237,7 +244,7 @@ def frip_numeric_and_peak_shells():
         cmd = H.run_rule(plan, "peaks::frip_score_S1_REP1")["command"]
         H.run_shell(cmd, ws, env, expect_rc=0)
         val = _read(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP.txt").strip()
-        assert val == "S1_REP1\t0.2500000000", val
+        assert val == "S1_REP1\t0.25", val
         # zero mapped reads must fail closed, not emit NaN/empty
         _write(bam, "RGHEADER|@RG\\tID:S1_REP1\n")
         proc = H.run_shell(cmd, ws, env)
@@ -263,12 +270,18 @@ def frip_numeric_and_peak_shells():
         assert not (ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak").exists()
         # multiqc_custom_peaks numeric peak count
         _write(ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP1_peaks.broadPeak", "a\nb\nc\n")
+        _write(ws / "results/bwa/merged_library/macs3/broad_peak/S1_REP2_peaks.broadPeak", "d\ne\n")
         _write(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.FRiP.txt", "S1_REP1\t0.25\n")
         ccmd = H.run_rule(plan, "peaks::multiqc_custom_peaks_S1_REP1")["command"]
         H.run_shell(ccmd, ws, env, expect_rc=0)
         pc = _read(ws / "results/bwa/merged_library/macs3/broad_peak/qc/S1_REP1.peak_count_mqc.tsv")
         assert "S1_REP1\t3" in pc, pc
-        # R plot rules: success + fail-closed on missing outputs
+        # R plot rules: both eligible IP samples need non-empty peaks and
+        # HOMER annotations (gated inputs); success + fail-closed on missing outputs
+        for sample in ("S1_REP1", "S1_REP2"):
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.broadPeak", "peak\n")
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{sample}_peaks.annotatePeaks.txt",
+                   "PeakID\tChr\tStart\tEnd\tAnnotation\nP1\tchr1\t1\t10\tpromoter\n")
         for rname, rcmd in (
             ("peaks::plot_macs3_qc", H.run_rule(plan, "peaks::plot_macs3_qc")["command"]),
             ("peaks::plot_homer_annotatepeaks", H.run_rule(plan, "peaks::plot_homer_annotatepeaks")["command"]),
@@ -448,6 +461,211 @@ def igv_shells_pinned_inputs_skip_and_multi_antibody():
         H.run_shell(H.run_rule(pskip, "report::igv_multi")["command"], ws, env, expect_rc=0)
         listed = _read(ws / "results/igv/broad_peak/igv_files_orig.txt").splitlines()
         assert len(listed) == 12 and not any("consensus" in x for x in listed), listed
+
+
+@test
+def igv_all_zero_marker_shells_and_mutations():
+    """Executed IGV shells for the upstream all-zero peak/consensus case:
+    aggregate marker 0 (broad/narrow) and per-antibody markers 0 (multi and
+    narrow+multi) let IGV succeed with only bigWigs + genome; invalid markers
+    fail closed, and mutations that force consensus to be required or ignore
+    marker 0 fail."""
+    pair_ids = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2"]
+    ip_ids = ["S1_REP1", "S1_REP2"]
+
+    def seed_bigwigs(ws, pairs):
+        for p in pairs:
+            _write(ws / f"results/bwa/merged_library/bigwig/{p}.mLb.clN.bigWig", "bw\n")
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-zero-") as tmp:
+        plan, _ = H.plan_dry_run()
+        ws, bin_dir, env = _setup(Path(tmp) / "broad")
+        seed_bigwigs(ws, pair_ids)
+        for p in ip_ids:
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{p}_peaks.broadPeak", "")
+        marker = ws / "results/trimgalore/qc/peak_aggregate_broad_status.txt"
+        _write(marker, "0\n")
+        cmd = H.run_rule(plan, "report::igv")["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        listed = _read(ws / "results/igv/broad_peak/igv_files_orig.txt").splitlines()
+        assert len(listed) == 4 and all("bigwig/" in x for x in listed), listed
+        assert not any("_peaks." in x or "consensus" in x for x in listed), listed
+        H.assert_igv_resources_exist(ws / "results/igv/broad_peak/igv_session.xml", 4)
+        assert (ws / "results/genome/genome.fa").stat().st_size > 0
+        # mutation: treating marker 0 as 1 requires consensus and fails closed
+        mut = cmd.replace('0) skip_consensus="true" ;;',
+                          '0) skip_consensus="false" ;;', 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "consensus bed missing" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/broad_peak/igv_session.xml").exists()
+        # invalid aggregate marker fails closed
+        _write(marker, "2\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid aggregate gate status" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/broad_peak/igv_session.xml").exists()
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-zero-narrow-") as tmp:
+        plan_n, _ = H.plan_dry_run(["--arg", "narrow_peak=true"])
+        ws, bin_dir, env = _setup(Path(tmp) / "narrow")
+        seed_bigwigs(ws, pair_ids)
+        for p in ip_ids:
+            _write(ws / f"results/bwa/merged_library/macs3/narrow_peak/{p}_peaks.narrowPeak", "")
+        marker = ws / "results/trimgalore/qc/peak_aggregate_narrow_status.txt"
+        _write(marker, "0\n")
+        cmd = H.run_rule(plan_n, "report::igv_narrow")["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        listed = _read(ws / "results/igv/narrow_peak/igv_files_orig.txt").splitlines()
+        assert len(listed) == 4 and all("bigwig/" in x for x in listed), listed
+        assert not any("_peaks." in x or "consensus" in x for x in listed), listed
+        H.assert_igv_resources_exist(ws / "results/igv/narrow_peak/igv_session.xml", 4)
+        assert (ws / "results/genome/genome.fa").stat().st_size > 0
+        mut = cmd.replace('0) skip_consensus="true" ;;',
+                          '0) skip_consensus="false" ;;', 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "consensus bed missing" in proc.stderr, proc.stderr
+        _write(marker, "bad\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid aggregate gate status" in proc.stderr, proc.stderr
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-zero-multi-") as tmp:
+        pm, _ = H.plan_dry_run(["--profile", "multi_antibody"])
+        ws, bin_dir, env = _setup(Path(tmp) / "multi")
+        pairs = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                 "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2"]
+        ips = ["S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"]
+        seed_bigwigs(ws, pairs)
+        for p in ips:
+            _write(ws / f"results/bwa/merged_library/macs3/broad_peak/{p}_peaks.broadPeak", "")
+        for ab in ("H3K4me3", "H3K27ac"):
+            _write(ws / f"results/trimgalore/qc/peak_consensus_broad_{ab}.txt", "0\n")
+        cmd = H.run_rule(pm, "report::igv_multi")["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        listed = _read(ws / "results/igv/broad_peak/igv_files_orig.txt").splitlines()
+        assert len(listed) == 8 and all("bigwig/" in x for x in listed), listed
+        assert not any("_peaks." in x or "consensus" in x for x in listed), listed
+        H.assert_igv_resources_exist(ws / "results/igv/broad_peak/igv_session.xml", 8)
+        assert (ws / "results/genome/genome.fa").stat().st_size > 0
+        # mutation: ignoring marker 0 requires the cleaned consensus bed
+        old_zero = "0)\n                    # This antibody had no non-empty eligible peaks (upstream empty channel).\n                    continue\n                    ;;"
+        assert old_zero in cmd, cmd
+        mut = cmd.replace(old_zero, "0) ;;", 1)
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "missing consensus bed for current antibody" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/broad_peak/igv_session.xml").exists()
+        _write(ws / "results/trimgalore/qc/peak_consensus_broad_H3K27ac.txt", "2\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid consensus gate status" in proc.stderr, proc.stderr
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-zero-narrow-multi-") as tmp:
+        pmn, _ = H.plan_dry_run([
+            "--profile", "multi_antibody", "--arg", "narrow_peak=true"])
+        ws, bin_dir, env = _setup(Path(tmp) / "narrow-multi")
+        pairs = ["S1_REP1", "S1_REP2", "C1_REP1", "C1_REP2",
+                 "S2_REP1", "S2_REP2", "C2_REP1", "C2_REP2"]
+        ips = ["S1_REP1", "S1_REP2", "S2_REP1", "S2_REP2"]
+        seed_bigwigs(ws, pairs)
+        for p in ips:
+            _write(ws / f"results/bwa/merged_library/macs3/narrow_peak/{p}_peaks.narrowPeak", "")
+        for ab in ("H3K4me3", "H3K27ac"):
+            _write(ws / f"results/trimgalore/qc/peak_consensus_narrow_{ab}.txt", "0\n")
+        cmd = H.run_rule(pmn, "report::igv_narrow_multi")["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        listed = _read(ws / "results/igv/narrow_peak/igv_files_orig.txt").splitlines()
+        assert len(listed) == 8 and all("bigwig/" in x for x in listed), listed
+        assert not any("_peaks." in x or "consensus" in x for x in listed), listed
+        H.assert_igv_resources_exist(ws / "results/igv/narrow_peak/igv_session.xml", 8)
+        assert (ws / "results/genome/genome.fa").stat().st_size > 0
+        # mutation: ignoring marker 0 requires the cleaned narrow consensus bed
+        old_zero = "0)\n                    # This antibody had no non-empty eligible peaks (upstream empty channel).\n                    continue\n                    ;;"
+        assert old_zero in cmd, cmd
+        mut = cmd.replace(old_zero, "0) ;;", 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "missing consensus bed for current antibody" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/narrow_peak/igv_session.xml").exists()
+        # invalid per-antibody marker fails closed and clears the session XML
+        _write(ws / "results/trimgalore/qc/peak_consensus_narrow_H3K27ac.txt", "2\n")
+        proc = H.run_shell(cmd, ws, env)
+        assert proc.returncode != 0 and "invalid consensus gate status" in proc.stderr, proc.stderr
+        assert not (ws / "results/igv/narrow_peak/igv_session.xml").exists()
+
+
+@test
+def igv_all_dropped_genome_only_shells_and_mutations():
+    """All pairs dropped by min_trimmed_reads leave every IGV input list empty.
+    Upstream passes empty lists to igv_files_to_session.py and publishes a valid
+    genome-only session plus genome.fa. Execute all four IGV shells (broad,
+    narrow, multi-antibody, narrow+multi-antibody), assert rc 0, empty
+    igv_files_orig.txt, valid genome-only XML with no resources/tracks and
+    genome bytes preserved; restoring the removed non-empty list guard must
+    fail closed."""
+    all_pairs = list(H.DEFAULT_PAIRS)
+    all_ips = list(H.DEFAULT_IPS)
+    fixture_genome = (H.ROOT / "test/fixtures/references/genome.fa").read_bytes()
+
+    def seed_all_dropped(ws, pairs, ips):
+        qc = ws / "results/trimgalore/qc"
+        for p in pairs:
+            _write(qc / f"{p}.status.txt", "0\n")
+        for p in ips:
+            _write(qc / f"{p}.peak_status.txt", "0\n")
+
+    def check_case(tmp, name, plan_args, rule_name, subdir, markers, guard_echo):
+        plan, _ = H.plan_dry_run(plan_args)
+        ws, bin_dir, env = _setup(Path(tmp) / name)
+        seed_all_dropped(ws, all_pairs, all_ips)
+        for rel, val in markers.items():
+            _write(ws / rel, val)
+        cmd = H.run_rule(plan, rule_name)["command"]
+        H.run_shell(cmd, ws, env, expect_rc=0)
+        xml = ws / "results/igv" / subdir / "igv_session.xml"
+        orig = ws / "results/igv" / subdir / "igv_files_orig.txt"
+        assert orig.exists() and _read(orig) == "", (name, _read(orig))
+        resources, genome = H.assert_igv_resources_exist(xml, 0)
+        assert resources == [], (name, resources)
+        assert genome == "../../genome/genome.fa", (name, genome)
+        root = ET.parse(str(xml)).getroot()
+        assert root.findall("./Resources/Resource") == [], name
+        assert root.findall("./Panel/Track") == [], name
+        assert (ws / "results/genome/genome.fa").read_bytes() == fixture_genome, name
+        bigwig_dir = ws / "results/bwa/merged_library/bigwig"
+        assert not bigwig_dir.exists() or not list(bigwig_dir.glob("*.bigWig")), name
+        # mutation: restoring the removed non-empty file-list guard fails closed
+        marker = f'mv "$SCRATCH/igv_session.xml" "$SCRATCH/igv_files_orig.txt" results/igv/{subdir}/'
+        assert marker in cmd, (name, marker)
+        guard = '[ -s "$SCRATCH/igv_files_orig.txt" ] || { echo "%s" >&2; exit 1; }\n' % guard_echo
+        mut = cmd.replace(marker, guard + marker, 1)
+        assert mut != cmd
+        proc = H.run_shell(mut, ws, env)
+        assert proc.returncode != 0 and "produced an empty file list" in proc.stderr, (
+            name, proc.returncode, proc.stderr)
+        assert not xml.exists(), (name, "failed guard left session XML behind")
+
+    with tempfile.TemporaryDirectory(prefix="chip-igv-alldropped-") as tmp:
+        check_case(
+            tmp, "broad", [], "report::igv", "broad_peak",
+            {"results/trimgalore/qc/peak_aggregate_broad_status.txt": "0\n"},
+            "[chipseq] igv produced an empty file list")
+        check_case(
+            tmp, "narrow", ["--arg", "narrow_peak=true"], "report::igv_narrow", "narrow_peak",
+            {"results/trimgalore/qc/peak_aggregate_narrow_status.txt": "0\n"},
+            "[chipseq] igv produced an empty file list")
+        check_case(
+            tmp, "multi", ["--profile", "multi_antibody"], "report::igv_multi", "broad_peak",
+            {"results/trimgalore/qc/peak_aggregate_broad_status.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_broad_H3K4me3.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_broad_H3K27ac.txt": "0\n"},
+            "[chipseq] igv_multi produced an empty file list")
+        check_case(
+            tmp, "narrow_multi",
+            ["--profile", "multi_antibody", "--arg", "narrow_peak=true"],
+            "report::igv_narrow_multi", "narrow_peak",
+            {"results/trimgalore/qc/peak_aggregate_narrow_status.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_narrow_H3K4me3.txt": "0\n",
+             "results/trimgalore/qc/peak_consensus_narrow_H3K27ac.txt": "0\n"},
+            "[chipseq] igv_multi produced an empty file list")
 
 
 @test
@@ -688,6 +906,9 @@ def plot_homer_annotatepeaks_narrow_shell_and_failure():
                               "P1\tchr1\t1\t10\tpromoter\nP2\tchr1\t20\t30\tintron\nP3\tchr2\t5\t9\tintergenic\n")
         _write(ws / annos[1], "PeakID\tChr\tStart\tEnd\tAnnotation\n"
                               "P4\tchr1\t100\t110\tpromoter\nP5\tchr2\t200\t210\tintron\n")
+        for sample in ("S1_REP1", "S1_REP2"):
+            _write(ws / f"results/bwa/merged_library/macs3/narrow_peak/{sample}_peaks.narrowPeak",
+                   "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\t5\n")
         # stale declared outputs must be overwritten on rerun
         for rel in outs:
             _write(ws / rel, "STALE\n")

@@ -100,6 +100,8 @@ SCHEMA_GROUPS = [
         ("multi_antibody", "boolean", None),
         ("replicates_exist", "boolean", None),
         ("multiple_groups", "boolean", None),
+        ("min_trimmed_reads", "integer", None),
+        ("deseq2_vst", "boolean", None),
     ]),
 ]
 

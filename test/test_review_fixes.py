@@ -450,12 +450,12 @@ def frip_zero_peak_contract_and_failures():
         ))
         _write(ws / peak, "chr1\t100\t200\tpeak1\n")
         H.run_shell(cmd, ws, env, expect_rc=0)
-        assert _read(ws / out) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / out) == "S1_REP1\t0\n"
         # empty peak BED (valid zero-peak MACS3 output): 0.0 without calling intersectBed
         _write(ws / peak, "")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_INTERSECTBED_FAIL": "1"}))
         assert proc.returncode == 0, proc.stderr
-        assert _read(ws / out) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / out) == "S1_REP1\t0\n"
         # non-empty peaks + intersectBed failure is reported with a clear message
         _write(ws / peak, "chr1\t100\t200\tpeak1\n")
         proc = H.run_shell(cmd, ws, _me(env, {"STUB_INTERSECTBED_FAIL": "1"}))
@@ -472,7 +472,7 @@ def frip_zero_peak_contract_and_failures():
         _write(ws / bam, "RGHEADER|@RG\\tID:S1_REP1\nREAD\tr0\tinpeak=0\tflag=0\n")
         _write(ws / npeak, "")
         H.run_shell(ncmd, ws, env, expect_rc=0)
-        assert _read(ws / nout) == "S1_REP1\t0.0000000000\n"
+        assert _read(ws / nout) == "S1_REP1\t0\n"
 
 
 @test
@@ -912,16 +912,36 @@ def fai_required_on_default_path_docs_and_plan_guard():
             r"FASTA index[^.]{0,80}only (?:needed|required)[^.]{0,80}make_star_index",
         ):
             assert not re.search(pat, rn, re.I), ("STAR-only fai claim", pat)
+        # The stale claim that the Picard rules provide the default-path hard
+        # input must stay rejected: fai is a hard input of non-optional
+        # tracks::khmer/report::multiqc_workflow_summary, while the Picard
+        # consumers are optional rules that also declare it.
+        stale_picard = (
+            r"(?:Picard|align::markduplicates)[^.;]{0,140}"
+            r"(?:declare|declares|declared|is a|as a)[^.;]{0,60}hard input"
+        )
+        assert not re.search(stale_picard, rn, re.I), "stale Picard hard-input fai claim"
+        assert not re.search(r"Picard reference rules", rn, re.I), (
+            "stale quickstart Picard-only fai comment"
+        )
         row = next((ln for ln in readme_text.splitlines() if ln.startswith("| `fai` |")), "")
         assert row, "README config table missing fai row"
         assert "required on the default path" in row.lower(), row
+        assert "non-optional" in row.lower(), row
+        assert "tracks::khmer" in row and "report::multiqc_workflow_summary" in row, row
+        assert "optional" in row.lower(), row
         assert "align::markduplicates" in row and "filter::picard_collectmultiplemetrics" in row, row
         assert "make_star_index" in row, row
         assert not re.search(r"only\s+(?:needed|required)|required\s+only", row, re.I), row
-        assert re.search(
-            r"genome FASTA \(`fasta`\)[^.]*FASTA index \(`fai`\)[^.]*required on the default path",
+        req_bullet = re.search(
+            r"genome FASTA \(`fasta`\)[^.]*required on the default path[^.]*make_star_index",
             rn, re.I,
-        ), "requirements bullet must state fai is required on the default path"
+        )
+        assert req_bullet, "requirements bullet must state fai is required on the default path"
+        rb = req_bullet.group(0)
+        assert "tracks::khmer" in rb and "report::multiqc_workflow_summary" in rb, rb
+        assert "non-optional" in rb.lower() and "optional" in rb.lower(), rb
+        assert "align::markduplicates" in rb and "filter::picard_collectmultiplemetrics" in rb, rb
         assert re.search(r"default `aligner = \"bwa\"`[^.]*`fai`", rn), (
             "default-path reference keys must include fai"
         )
@@ -932,17 +952,25 @@ def fai_required_on_default_path_docs_and_plan_guard():
         assert quick, "quickstart TOML example missing"
         assert 'fai = "/data/ref/genome.fa.fai"' in quick.group(1), quick.group(1)
         assert "fai is required on the default path" in quick.group(1).lower(), quick.group(1)
+        assert "tracks::khmer" in quick.group(1) and "report::multiqc_workflow_summary" in quick.group(1), quick.group(1)
         mn = _norm_ws(main_src)
         assert re.search(r"required on the default path.{0,300}fai\s*=", mn, re.I), (
             "main.oxoflow fai comment must state the default-path requirement"
+        )
+        assert "tracks::khmer" in mn and "report::multiqc_workflow_summary" in mn, (
+            "main.oxoflow fai comment must name the non-optional hard-input consumers"
         )
         reqs = metadata_obj["installation"]["requirements"]
         fai_reqs = [r for r in reqs if re.search(r"\bfai\b", r)]
         assert len(fai_reqs) == 1, fai_reqs
         req = _norm_ws(fai_reqs[0])
         assert "required on the default path" in req.lower(), req
+        assert "tracks::khmer" in req and "report::multiqc_workflow_summary" in req, req
+        assert "non-optional" in req.lower() and "optional" in req.lower(), req
+        assert "align::markduplicates" in req and "filter::picard_collectmultiplemetrics" in req, req
         assert "make_star_index" in req, req
         assert not re.search(r"only\s+(?:needed|required)|required\s+only", req, re.I), req
+        assert not re.search(stale_picard, req, re.I), "metadata stale Picard hard-input claim"
 
     check(readme, metadata, main_text)
 
@@ -966,17 +994,55 @@ def fai_required_on_default_path_docs_and_plan_guard():
                 "genome FASTA (fasta; a FASTA index fai is only required with make_star_index)"
             )
     _assert_rejected(check, readme, bad_meta, main_text)
+    # Mutation: the stale Picard-hard-input prose (README and metadata) must
+    # be rejected as well.
+    stale_picard_row = (
+        '| `fai` | "test/fixtures/references/genome.fa.fai" | path; FASTA index; '
+        '**required on the default path** (align::markduplicates and '
+        'filter::picard_collectmultiplemetrics declare it as a hard input because '
+        'both pass the reference FASTA to Picard, and make_star_index also uses it); '
+        'derive with `make_chrom_sizes=true` |'
+    )
+    _assert_rejected(check, readme.replace(cur_row, stale_picard_row, 1), metadata, main_text)
+    stale_quick = readme.replace(
+        "optional Picard rules also declare it", "Picard reference rules", 1)
+    assert stale_quick != readme
+    _assert_rejected(check, stale_quick, metadata, main_text)
+    bad_meta_picard = json.loads(json.dumps(metadata))
+    for idx, req in enumerate(bad_meta_picard["installation"]["requirements"]):
+        if re.search(r"\bfai\b", req):
+            bad_meta_picard["installation"]["requirements"][idx] = (
+                "genome FASTA (fasta) and its FASTA index (fai; required on the default "
+                "path: align::markduplicates and filter::picard_collectmultiplemetrics "
+                "declare it as a hard input, and make_star_index uses it; derive with "
+                "make_chrom_sizes=true)"
+            )
+    _assert_rejected(check, readme, bad_meta_picard, main_text)
 
-    # Execution: the default plan requires fai on the BWA path, and a missing
-    # fai fails the default dry-run instead of planning the Picard rules.
+    # Execution and module contract: fai is a hard input of the non-optional
+    # default-path rules, while the Picard rules are optional and also declare
+    # it. A missing fai must fail the default dry-run.
     plan, _ = H.plan_dry_run()
-    for name in ("align::markduplicates_S1_REP1",
+    for name in ("tracks::khmer",
+                 "report::multiqc_workflow_summary",
+                 "align::markduplicates_S1_REP1",
                  "filter::picard_collectmultiplemetrics_S1_REP1"):
         rule = H.run_rule(plan, name)
         assert rule["status"] == "run", (name, rule["status"])
         assert any(p.endswith("genome.fa.fai") for p in rule["inputs_expanded"]), (
             name, rule["inputs_expanded"]
         )
+    for mod_name, rule_name, is_optional in (
+        ("tracks.oxoflow", "khmer", False),
+        ("report.oxoflow", "multiqc_workflow_summary", False),
+        ("alignment.oxoflow", "markduplicates", True),
+        ("filter.oxoflow", "picard_collectmultiplemetrics", True),
+    ):
+        mod = _read(H.ROOT / "modules" / mod_name)
+        block = mod.split('name = "%s"' % rule_name, 1)[1].split("[[rules]]", 1)[0]
+        assert "config.fai" in block, (mod_name, rule_name)
+        assert bool(re.search(r"(?m)^optional\s*=\s*true\s*$", block)) == is_optional, (
+            mod_name, rule_name, is_optional)
     missing = "/nonexistent/chipseq-fai-guard/genome.fa.fai"
     data, proc = H.plan_dry_run(["--arg", "fai=" + missing], allow_rc=(1,))
     assert proc.returncode != 0, proc.stdout[:1000]
@@ -1513,23 +1579,24 @@ def tool_version_claims_and_divergences_guard():
         assert re.search(r"Fidelity", readme_text) and re.search(r"Known divergences", readme_text)
         for needle in (
             "Pinned tool versions differ", "bwa 0.7.17", "0.7.18", "samtools 1.17",
-            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 3.5.1", "4.3.3",
+            "1.20", "1.15.1", "preseq 3.2.0", "3.1.2", "r-base 4.3.3", "4.3.3",
             "cutadapt", "pigz", "samtools=1.10", "ubuntu:20.04", "sed=4.7",
         ):
             assert needle.lower() in rn.lower(), needle
         for name, needles in (
-            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17")),
+            ("bwa-mem.yaml", ("bwa=0.7.17", "samtools=1.17", "htslib=1.17")),
             ("bwa-index.yaml", ("bwa=0.7.18",)),
-            ("samtools-1.20.yaml", ("samtools=1.20",)),
-            ("chromap-samtools.yaml", ("samtools=1.20",)),
-            ("samtools-1.17.yaml", ("samtools=1.17",)),
-            ("picard-samtools.yaml", ("samtools=1.17",)),
-            ("bamtools-samtools.yaml", ("samtools=1.17",)),
-            ("pysam.yaml", ("samtools=1.17",)),
-            ("bedtools-samtools.yaml", ("samtools=1.17",)),
+            ("samtools-1.20.yaml", ("samtools=1.20", "htslib=1.20")),
+            ("chromap-samtools.yaml", ("samtools=1.20", "htslib=1.20")),
+            ("samtools-1.17.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("picard-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bamtools-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("pysam.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bedtools-samtools.yaml", ("samtools=1.17", "htslib=1.17")),
+            ("bowtie2-samtools.yaml", ("samtools=1.18", "htslib=1.18")),
             ("preseq.yaml", ("preseq=3.2.0",)),
-            ("r-ppq.yaml", ("r-base=3.5.1",)),
-            ("trim-galore.yaml", ("trim-galore=0.6.7",)),
+            ("r-ppq.yaml", ("r-base=4.3.3", "gawk=5.1")),
+            ("trim-galore.yaml", ("trim-galore=0.6.7", "cutadapt=3.4")),
         ):
             for needle in needles:
                 assert needle in env_texts[name], (name, needle)
@@ -1576,6 +1643,12 @@ def tool_version_claims_and_divergences_guard():
     bad_envs = dict(envs)
     bad_envs["preseq.yaml"] = bad_envs["preseq.yaml"].replace("preseq=3.2.0", "preseq=3.1.2")
     _assert_rejected(check, readme, metadata, bad_envs)
+    bad_envs2 = dict(envs)
+    bad_envs2["r-ppq.yaml"] = bad_envs2["r-ppq.yaml"].replace("r-base=4.3.3", "r-base=3.5.1")
+    _assert_rejected(check, readme, metadata, bad_envs2)
+    bad_envs3 = dict(envs)
+    bad_envs3["trim-galore.yaml"] = bad_envs3["trim-galore.yaml"].replace("cutadapt=3.4", "cutadapt")
+    _assert_rejected(check, readme, metadata, bad_envs3)
 
 
 @test
@@ -3119,10 +3192,14 @@ def metadata_antibody_charset_engine_parity():
                 value, sync.stderr)
             assert "Traceback" not in sync.stderr, (value, sync.stderr)
             engine = run_engine()
-            assert engine.returncode != 0 and (
-                "safe default character set" in engine.stderr
-                or "Wildcard 'antibody'" in engine.stderr
-            ), (value, engine.stderr[-1500:])
+            # The per-antibody consensus/featureCounts marker gates
+            # interpolate {antibody} inside their when condition; unsafe
+            # quote/newline/NUL values can fail engine condition parsing
+            # before the wildcard charset check, while still failing
+            # closed. Safe values are asserted to run below, so nonzero is
+            # the rejection contract here.
+            assert engine.returncode != 0, (
+                value, engine.returncode, engine.stderr[-1500:])
 
         # TSV/CSV path parity: unsafe or whitespace-padded cells are
         # rejected with no silent strip() normalization.
@@ -3174,10 +3251,10 @@ def metadata_antibody_charset_engine_parity():
             write_quoted_tsv(value)
             engine = run_engine()
             if engine_rejects:
-                assert engine.returncode != 0 and (
-                    "safe default character set" in engine.stderr
-                    or "Wildcard 'antibody'" in engine.stderr
-                ), (value, engine.returncode, engine.stderr[-800:])
+                # Internal-newline antibody fails closed (condition parse or
+                # wildcard charset error depending on where it is hit).
+                assert engine.returncode != 0, (
+                    value, engine.returncode, engine.stderr[-800:])
             else:
                 assert engine.returncode == 0 and not (
                     "safe default character set" in engine.stderr
@@ -3236,10 +3313,8 @@ def metadata_antibody_charset_engine_parity():
                     or "NUL" in sync.stderr), (
                     name, value, sync.stdout, sync.stderr)
                 engine = run_engine()
-                assert engine.returncode != 0 and (
-                    "safe default character set" in engine.stderr
-                    or "Wildcard 'antibody'" in engine.stderr
-                ), (name, value, engine.returncode, engine_msg(engine))
+                assert engine.returncode != 0, (
+                    name, value, engine.returncode, engine_msg(engine))
             # Trailing Unicode whitespace: engine trims and accepts; the
             # verbatim-reading helpers reject (strictly stricter, safe side).
             for value in ("H3K4me3\x0b", "H3K4me3\x0c", "H3K4me3\x85",

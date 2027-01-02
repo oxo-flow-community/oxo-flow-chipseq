@@ -18,6 +18,7 @@ description = "Consensus peaks across IP samples, boolean annotation, featureCou
 [[rules]]
 name = "macs3_consensus"
 description = "Consensus peaks across IP samples (local nf-core/chipseq module)"
+optional = "any"
 input = []
 output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.txt",
@@ -37,9 +38,27 @@ CONS=results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}
 OUT="$SCRATCH/cons"
 mkdir -p "$OUT" "$CONS"
 rm -f $CONS/{config.antibody}.consensus_peaks.txt $CONS/{config.antibody}.consensus_peaks.boolean.txt $CONS/{config.antibody}.consensus_peaks.boolean.intersect.txt $CONS/{config.antibody}.consensus_peaks.bed $CONS/{config.antibody}.consensus_peaks.saf $CONS/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{config.antibody}.consensus_peaks.antibody.txt
-NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.broadPeak||' | tr '\\n' ',' | sed 's|,$||')
-[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus received no peak files" >&2; exit 1; }
-sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{config.antibody}.consensus_peaks.txt"
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    sname=${base%_peaks.broadPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] macs3_consensus: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] macs3_consensus: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] macs3_consensus: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] macs3_consensus: no non-empty eligible peak files remain" >&2; exit 1; }
+PEAKS=$(printf '%s\\n' "$PEAKS" | sort)
+NAMES=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks\\.broadPeak$||' | paste -sd, -)
+
+sort -T "$SCRATCH" -k1,1 -k2,2n $PEAKS | mergeBed -c 2,3,4,5,6,7,8,9 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{config.antibody}.consensus_peaks.txt"
 python3 scripts/macs3_merged_expand.py "$OUT/{config.antibody}.consensus_peaks.txt" $NAMES "$OUT/{config.antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus}
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{config.antibody}.consensus_peaks.boolean.txt" > "$OUT/{config.antibody}.consensus_peaks.bed"
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{config.antibody}.consensus_peaks.saf"
@@ -54,11 +73,13 @@ for f in {config.antibody}.consensus_peaks.txt {config.antibody}.consensus_peaks
 done
 mv "$OUT"/{config.antibody}.consensus_peaks.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{config.antibody}.consensus_peaks.bed "$OUT"/{config.antibody}.consensus_peaks.saf "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{config.antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-# No depends_on: the ip_ids-scoped expand_inputs below already edges to the IP callpeak
-# instances. A rule-level depends_on would also edge to the control samples, whose
-# callpeak instances are pruned from the DAG (wildcard.control == '') and then block
-# this rule — and, via skipped-no-output propagation, the whole consensus tail.
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate"]
+# Only the singleton aggregate gate is declared here; the ip_ids-scoped
+# expand_inputs below already edge to the IP callpeak instances. A per-sample
+# depends_on would also edge to the control samples, whose callpeak instances
+# are pruned from the DAG (wildcard.control == '') and then block this rule —
+# and, via skipped-no-output propagation, the whole consensus tail.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -74,6 +95,7 @@ conda = "envs/macs3-consensus.yaml"
 [[rules]]
 name = "macs3_consensus_narrow"
 description = "Consensus peaks across IP samples (local nf-core/chipseq module, narrow_peak mode)"
+optional = "any"
 input = []
 output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.txt",
@@ -93,11 +115,29 @@ CONS=results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}
 OUT="$SCRATCH/cons"
 mkdir -p "$OUT" "$CONS"
 rm -f $CONS/{config.antibody}.consensus_peaks.txt $CONS/{config.antibody}.consensus_peaks.boolean.txt $CONS/{config.antibody}.consensus_peaks.boolean.intersect.txt $CONS/{config.antibody}.consensus_peaks.bed $CONS/{config.antibody}.consensus_peaks.saf $CONS/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf $CONS/{config.antibody}.consensus_peaks.antibody.txt
-NAMES=$(echo {input} | tr ' ' '\\n' | sed 's|.*/||; s|_peaks\\.narrowPeak||' | tr '\\n' ',' | sed 's|,$||')
-[ -n "$NAMES" ] || { echo "[chipseq] macs3_consensus_narrow received no peak files" >&2; exit 1; }
+PEAKS=""
+for p in {input}; do
+    base=${p##*/}
+    sname=${base%_peaks.narrowPeak}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] macs3_consensus_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] macs3_consensus_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -e "$p" ] || { echo "[chipseq] macs3_consensus_narrow: missing eligible peak file $p" >&2; exit 1; }
+    [ -s "$p" ] || continue
+    PEAKS="$PEAKS $p"
+done
+PEAKS=$(printf '%s' "$PEAKS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$PEAKS" ] || { echo "[chipseq] macs3_consensus_narrow: no non-empty eligible peak files remain" >&2; exit 1; }
+PEAKS=$(printf '%s\\n' "$PEAKS" | sort)
+NAMES=$(printf '%s\\n' "$PEAKS" | sed 's|.*/||; s|_peaks\\.narrowPeak$||' | paste -sd, -)
+
 # narrowPeak has 10 columns; upstream merges 2..10 with collapse x9 and
 # tells macs3_merged_expand.py it is a narrowPeak file.
-sort -T "$SCRATCH" -k1,1 -k2,2n {input} | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{config.antibody}.consensus_peaks.txt"
+sort -T "$SCRATCH" -k1,1 -k2,2n $PEAKS | mergeBed -c 2,3,4,5,6,7,8,9,10 -o collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse,collapse > "$OUT/{config.antibody}.consensus_peaks.txt"
 python3 scripts/macs3_merged_expand.py "$OUT/{config.antibody}.consensus_peaks.txt" $NAMES "$OUT/{config.antibody}.consensus_peaks.boolean.txt" --min_replicates {config.min_reps_consensus} --is_narrow_peak
 awk -v FS='\\t' -v OFS='\\t' 'FNR > 1 { print $1, $2, $3, $4, "0", "+" }' "$OUT/{config.antibody}.consensus_peaks.boolean.txt" > "$OUT/{config.antibody}.consensus_peaks.bed"
 echo -e "GeneID\\tChr\\tStart\\tEnd\\tStrand" > "$OUT/{config.antibody}.consensus_peaks.saf"
@@ -109,8 +149,10 @@ for f in {config.antibody}.consensus_peaks.txt {config.antibody}.consensus_peaks
 done
 mv "$OUT"/{config.antibody}.consensus_peaks.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.txt "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.txt "$OUT"/{config.antibody}.consensus_peaks.bed "$OUT"/{config.antibody}.consensus_peaks.saf "$OUT"/{config.antibody}.consensus_peaks.boolean.intersect.plot.pdf "$OUT"/{config.antibody}.consensus_peaks.antibody.txt "$CONS/"
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-# No depends_on (see macs3_consensus): expand_inputs edges to the IP narrow-callpeak instances.
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["peaks::peak_aggregate_gate_narrow"]
+# Only the singleton aggregate gate is declared (see macs3_consensus);
+# expand_inputs edge to the IP narrow-callpeak instances.
 expand_inputs = [
     { pattern = "results/bwa/merged_library/macs3/narrow_peak/{pair_id}_peaks.narrowPeak", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -125,6 +167,7 @@ conda = "envs/macs3-consensus.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus"
+optional = true
 description = "HOMER annotation of consensus peaks (nf-core/homer/annotatepeaks)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.bed",
@@ -154,6 +197,7 @@ conda = "envs/homer.yaml"
 
 [[rules]]
 name = "homer_annotate_consensus_narrow"
+optional = true
 description = "HOMER annotation of consensus peaks (nf-core/homer/annotatepeaks, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.bed",
@@ -183,6 +227,7 @@ conda = "envs/homer.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks"
+optional = true
 description = "Add boolean fields to annotated consensus peaks (local nf-core/chipseq module)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.txt",
@@ -216,6 +261,7 @@ conda = "envs/core.yaml"
 
 [[rules]]
 name = "annotate_boolean_peaks_narrow"
+optional = true
 description = "Add boolean fields to annotated consensus peaks (local nf-core/chipseq module, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.boolean.txt",
@@ -250,6 +296,7 @@ conda = "envs/core.yaml"
 [[rules]]
 name = "subread_featurecounts"
 description = "Quantify reads in consensus peaks with featureCounts (nf-core/subread/featurecounts)"
+optional = "any"
 input = ["results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.saf"]
 output = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -261,16 +308,35 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts.{config.antibody}.XXX
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}
 rm -f {output[0]} {output[1]}
-BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
-[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts received no IP BAMs" >&2; exit 1; }
+BAMS=""
+for f in {input}; do
+    case "$f" in
+        *mLb.clN.sorted.bam) ;;
+        *) continue ;;
+    esac
+    base=${f##*/}
+    sname=${base%.mLb.clN.sorted.bam}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] subread_featurecounts: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] subread_featurecounts: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -s "$f" ] || { echo "[chipseq] subread_featurecounts: missing or empty eligible IP BAM $f" >&2; exit 1; }
+    BAMS="$BAMS $f"
+done
+BAMS=$(printf '%s' "$BAMS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts received no eligible IP BAMs" >&2; exit 1; }
+BAMS=$(printf '%s\\n' "$BAMS" | sort | tr '\\n' ' ')
 featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a {input[0]} -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
 [ -s "$SCRATCH/featureCounts.txt" ] || { echo "[chipseq] subread_featurecounts produced an empty counts table" >&2; exit 1; }
 [ -s "$SCRATCH/featureCounts.txt.summary" ] || { echo "[chipseq] subread_featurecounts produced an empty summary" >&2; exit 1; }
 mv "$SCRATCH/featureCounts.txt" {output[0]}
 mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
-when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-depends_on = ["filter::flagstat_filter", "macs3_consensus"]
+when = "!config.multi_antibody && !config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_broad_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["filter::flagstat_filter", "macs3_consensus", "peaks::peak_aggregate_gate"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -285,6 +351,7 @@ conda = "envs/subread.yaml"
 [[rules]]
 name = "subread_featurecounts_narrow"
 description = "Quantify reads in consensus peaks with featureCounts (nf-core/subread/featurecounts, narrow_peak mode)"
+optional = "any"
 input = ["results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.saf"]
 output = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -296,16 +363,35 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/subread_featurecounts_narrow.{config.antibo
 trap 'rm -rf "$SCRATCH"' EXIT
 mkdir -p results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}
 rm -f {output[0]} {output[1]}
-BAMS=$(echo {input} | tr ' ' '\\n' | grep 'mLb.clN.sorted.bam$' | tr '\\n' ' ')
-[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_narrow received no IP BAMs" >&2; exit 1; }
+BAMS=""
+for f in {input}; do
+    case "$f" in
+        *mLb.clN.sorted.bam) ;;
+        *) continue ;;
+    esac
+    base=${f##*/}
+    sname=${base%.mLb.clN.sorted.bam}
+    if [ "{config.skip_trimming}" != "true" ]; then
+        m="results/trimgalore/qc/${sname}.peak_status.txt"
+        [ -s "$m" ] || { echo "[chipseq] subread_featurecounts_narrow: missing peak status $m" >&2; exit 1; }
+        sv=$(cat "$m")
+        case "$sv" in 0|1) ;; *) echo "[chipseq] subread_featurecounts_narrow: invalid peak status '$sv' in $m" >&2; exit 1 ;; esac
+        [ "$sv" = "1" ] || continue
+    fi
+    [ -s "$f" ] || { echo "[chipseq] subread_featurecounts_narrow: missing or empty eligible IP BAM $f" >&2; exit 1; }
+    BAMS="$BAMS $f"
+done
+BAMS=$(printf '%s' "$BAMS" | awk '{for(i=1;i<=NF;i++) print $i}')
+[ -n "$BAMS" ] || { echo "[chipseq] subread_featurecounts_narrow received no eligible IP BAMs" >&2; exit 1; }
+BAMS=$(printf '%s\\n' "$BAMS" | sort | tr '\\n' ' ')
 featureCounts -F SAF -O --fracOverlap 0.2 -p -T {threads} -a {input[0]} -s 0 -o "$SCRATCH/featureCounts.txt" $BAMS
 [ -s "$SCRATCH/featureCounts.txt" ] || { echo "[chipseq] subread_featurecounts_narrow produced an empty counts table" >&2; exit 1; }
 [ -s "$SCRATCH/featureCounts.txt.summary" ] || { echo "[chipseq] subread_featurecounts_narrow produced an empty summary" >&2; exit 1; }
 mv "$SCRATCH/featureCounts.txt" {output[0]}
 mv "$SCRATCH/featureCounts.txt.summary" {output[1]}
 """
-when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist)"
-depends_on = ["filter::flagstat_filter", "macs3_consensus_narrow"]
+when = "!config.multi_antibody && config.narrow_peak && !config.skip_consensus_peaks && (config.multiple_groups || config.replicates_exist) && regex_extract('results/trimgalore/qc/peak_aggregate_narrow_status.txt', '^([0-9]+)$') > 0"
+depends_on = ["filter::flagstat_filter", "macs3_consensus_narrow", "peaks::peak_aggregate_gate_narrow"]
 expand_inputs = [
     { pattern = "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam", variables = { pair_id = "config.ip_ids" } },
 ]
@@ -319,6 +405,7 @@ conda = "envs/subread.yaml"
 
 [[rules]]
 name = "deseq2_qc"
+optional = true
 description = "DESeq2 PCA and sample clustering QC (local nf-core/chipseq module)"
 input = [
     "results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -341,7 +428,12 @@ export TMPDIR="$SCRATCH"
 OUT=results/bwa/merged_library/macs3/broad_peak/consensus/{config.antibody}/deseq2
 mkdir -p "$OUT"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+case "{config.deseq2_vst}" in
+    true) VST_ARGS="--vst TRUE" ;;
+    false) VST_ARGS="" ;;
+    *) echo "[chipseq] deseq2_qc: invalid deseq2_vst '{config.deseq2_vst}' (expected true or false)" >&2; exit 1 ;;
+esac
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 $VST_ARGS
 sed -e 's/deseq2_pca/deseq2_pca_1/g' -e 's/DESeq2 /{config.antibody} DESeq2 /g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
 cat "$SCRATCH/pca_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv"
 sed -e 's/deseq2_clustering/deseq2_clustering_1/g' -e 's/DESeq2 /{config.antibody} DESeq2 /g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"
@@ -362,6 +454,7 @@ conda = "envs/deseq2.yaml"
 
 [[rules]]
 name = "deseq2_qc_narrow"
+optional = true
 description = "DESeq2 PCA and sample clustering QC (local nf-core/chipseq module, narrow_peak mode)"
 input = [
     "results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/{config.antibody}.consensus_peaks.featureCounts.txt",
@@ -384,7 +477,12 @@ export TMPDIR="$SCRATCH"
 OUT=results/bwa/merged_library/macs3/narrow_peak/consensus/{config.antibody}/deseq2
 mkdir -p "$OUT"
 rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]}
-Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 --vst TRUE
+case "{config.deseq2_vst}" in
+    true) VST_ARGS="--vst TRUE" ;;
+    false) VST_ARGS="" ;;
+    *) echo "[chipseq] deseq2_qc: invalid deseq2_vst '{config.deseq2_vst}' (expected true or false)" >&2; exit 1 ;;
+esac
+Rscript scripts/deseq2_qc.r --count_file {input[0]} --outdir "$SCRATCH" --outprefix {config.antibody}.consensus_peaks --cores {threads} --id_col 1 --sample_suffix '.mLb.clN.sorted.bam' --count_col 7 $VST_ARGS
 sed -e 's/deseq2_pca/deseq2_pca_1/g' -e 's/DESeq2 /{config.antibody} DESeq2 /g' < assets/multiqc/deseq2_pca_header.txt > "$SCRATCH/pca_header.txt"
 cat "$SCRATCH/pca_header.txt" "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals.txt" > "$SCRATCH/{config.antibody}.consensus_peaks.pca.vals_mqc.tsv"
 sed -e 's/deseq2_clustering/deseq2_clustering_1/g' -e 's/DESeq2 /{config.antibody} DESeq2 /g' < assets/multiqc/deseq2_clustering_header.txt > "$SCRATCH/clustering_header.txt"

@@ -94,6 +94,7 @@ output = [
     "results/trimgalore/fastqc/{pair_id}.{library}_2_val_2_fastqc.html",
     "results/trimgalore/fastqc/zips/{pair_id}.{library}_1_val_1_fastqc.zip",
     "results/trimgalore/fastqc/zips/{pair_id}.{library}_2_val_2_fastqc.zip",
+    "results/trimgalore/qc/{pair_id}.{library}.retained.txt",
 ]
 shell = """
 set -euo pipefail
@@ -101,7 +102,7 @@ ROOT=$PWD
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trimgalore.{pair_id}.{library}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 export TMPDIR="$SCRATCH"
-rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]}
+rm -f {output[0]} {output[1]} {output[2]} {output[3]} {output[4]} {output[5]} {output[6]} {output[7]} {output[8]}
 abs() { case "$1" in /*) printf '%s\\n' "$1" ;; *) printf '%s\\n' "$ROOT/$1" ;; esac; }
 LIB1=$(abs "{input[0]}"); LIB2=$(abs "{input[1]}"); RAW1=$(abs "{input[2]}"); RAW2=$(abs "{input[3]}")
 LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
@@ -128,11 +129,41 @@ TRIM_ARGS="--fastqc"
 for f in {pair_id}.{library}_1_val_1.fq.gz {pair_id}.{library}_2_val_2.fq.gz {pair_id}.{library}_1.fastq.gz_trimming_report.txt {pair_id}.{library}_2.fastq.gz_trimming_report.txt {pair_id}.{library}_1_val_1_fastqc.html {pair_id}.{library}_2_val_2_fastqc.html {pair_id}.{library}_1_val_1_fastqc.zip {pair_id}.{library}_2_val_2_fastqc.zip; do
     [ -s "$SCRATCH/$f" ] || { echo "[chipseq] trimgalore did not produce $f" >&2; exit 1; }
 done
-mkdir -p "$ROOT/results/trimgalore/fastqc/zips" "$ROOT/results/trimgalore/logs"
+# Port of the upstream TrimGalore post-filter read count
+# (fastq_fastqc_umitools_trimgalore/main.nf getTrimGaloreReadsAfterFiltering):
+# parse the R2 trimming report (the same report upstream selects for
+# paired-end runs), total minus reads removed for being shorter than the
+# length cutoff, floored to an integer. Upstream treats a missing report as
+# passing; this port validates reports above, so a missing/unparseable total
+# is fail-closed rather than silently treated as zero.
+awk '
+{
+    if (match($0, /[0-9.]+[ \\t]+sequences processed in total/)) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/[ \\t]+sequences processed in total/, "", s)
+        total = s + 0
+        seen_total = 1
+    }
+    if (match($0, /shorter than the length cutoff[^:]+:[ \\t]+[0-9.]+/)) {
+        s = substr($0, RSTART, RLENGTH)
+        sub(/^.*:[ \\t]+/, "", s)
+        filtered = s + 0
+    }
+}
+END {
+    if (!seen_total) exit 2
+    retained = int(total - filtered)
+    if (retained < 0) retained = 0
+    printf "%d\\n", retained
+}
+' "$SCRATCH/{pair_id}.{library}_2.fastq.gz_trimming_report.txt" > "$SCRATCH/retained.txt" || { echo "[chipseq] trimgalore could not parse trimmed read count from {pair_id}.{library} R2 report" >&2; exit 1; }
+grep -Eq '^[0-9]+$' "$SCRATCH/retained.txt" || { echo "[chipseq] trimgalore produced invalid retained read count" >&2; exit 1; }
+mkdir -p "$ROOT/results/trimgalore/fastqc/zips" "$ROOT/results/trimgalore/logs" "$ROOT/results/trimgalore/qc"
 mv "$SCRATCH/{pair_id}.{library}_1_val_1.fq.gz" "$SCRATCH/{pair_id}.{library}_2_val_2.fq.gz" "$ROOT/results/trimgalore/"
 mv "$SCRATCH/{pair_id}.{library}_1.fastq.gz_trimming_report.txt" "$SCRATCH/{pair_id}.{library}_2.fastq.gz_trimming_report.txt" "$ROOT/results/trimgalore/logs/"
 mv "$SCRATCH/{pair_id}.{library}_1_val_1_fastqc.html" "$SCRATCH/{pair_id}.{library}_2_val_2_fastqc.html" "$ROOT/results/trimgalore/fastqc/"
 mv "$SCRATCH/{pair_id}.{library}_1_val_1_fastqc.zip" "$SCRATCH/{pair_id}.{library}_2_val_2_fastqc.zip" "$ROOT/results/trimgalore/fastqc/zips/"
+mv "$SCRATCH/retained.txt" {output[8]}
 """
 when = "!config.skip_trimming"
 
@@ -142,3 +173,142 @@ memory = "72G"
 
 [rules.environment]
 conda = "envs/trim-galore.yaml"
+
+# Post-trimming filter (port of nf-core/chipseq workflows/chipseq.nf:130 and
+# the getTrimGaloreReadsAfterFiltering channel filter). Reads the per-library
+# retained counts written by trimgalore and records the sorted list of
+# libraries with retained >= config.min_trimmed_reads plus a per-pair
+# pass/fail status marker (1/0) consumed by cleanup/aggregate shells; the
+# downstream per-sample chains skip via optional input propagation after
+# pair_cleanup removes dropped outputs (the aligners keep the retained-count
+# reader gate).
+[[rules]]
+name = "trim_filter"
+description = "Drop libraries below min_trimmed_reads after trimming (upstream TrimGalore filter)"
+expand_inputs = [
+    { pattern = "results/trimgalore/qc/{pair_id}.{lib}.retained.txt", variables = { lib = "config.library_ids" } }
+]
+input = []
+output = [
+    "results/trimgalore/qc/{pair_id}.passing_libraries.txt",
+    "results/trimgalore/qc/{pair_id}.status.txt",
+]
+shell = """
+set -euo pipefail
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/trim_filter.{pair_id}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+mkdir -p results/trimgalore/qc
+rm -f {output[0]} {output[1]}
+THRESH="{config.min_trimmed_reads}"
+printf '%s' "$THRESH" | grep -Eq '^[0-9]+$' || { echo "[chipseq] trim_filter: invalid min_trimmed_reads '$THRESH' (must be a non-negative integer)" >&2; exit 1; }
+LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+: > "$SCRATCH/passing.txt"
+for lib in $(printf '%s' "$LIBS" | awk '{for(i=1;i<=NF;i++) print $i}' | sort); do
+    [ -n "$lib" ] || continue
+    m="results/trimgalore/qc/{pair_id}.${lib}.retained.txt"
+    [ -s "$m" ] || { echo "[chipseq] trim_filter: missing retained-read count for {pair_id}/$lib: $m" >&2; exit 1; }
+    v=$(cat "$m")
+    printf '%s' "$v" | grep -Eq '^[0-9]+$' || { echo "[chipseq] trim_filter: invalid retained-read count '$v' in $m" >&2; exit 1; }
+    if awk -v r="$v" -v t="$THRESH" 'BEGIN { exit !(r + 0 >= t + 0) }'; then
+        echo "$lib" >> "$SCRATCH/passing.txt"
+    fi
+done
+if [ -s "$SCRATCH/passing.txt" ]; then
+    status=1
+else
+    echo "NONE" > "$SCRATCH/passing.txt"
+    status=0
+fi
+printf '%s\\n' "$status" > "$SCRATCH/status.txt"
+mv "$SCRATCH/passing.txt" {output[0]}
+mv "$SCRATCH/status.txt" {output[1]}
+"""
+when = "!config.skip_trimming"
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"
+
+# Clear stale outputs left behind when a rerun drops libraries/pairs at the
+# min_trimmed_reads filter: runtime-skipped rules do not touch outputs that
+# existed from an earlier run, so this cleanup runs whenever trimming/filtering
+# is active and before MultiQC scans the results tree. It only removes files
+# belonging to libraries that failed the threshold or pairs whose status is 0;
+# FASTQC/TrimGalore outputs are kept (upstream still runs them for every
+# library).
+[[rules]]
+name = "pair_cleanup"
+description = "Remove stale outputs for libraries/pairs dropped by the TrimGalore filter"
+input = [
+    "results/trimgalore/qc/{pair_id}.status.txt",
+    "results/trimgalore/qc/{pair_id}.passing_libraries.txt",
+]
+output = ["results/trimgalore/qc/{pair_id}.pair_cleanup.txt"]
+shell = """
+set -euo pipefail
+mkdir -p results/trimgalore/qc
+rm -f {output[0]}
+status=$(cat {input[0]})
+case "$status" in 0|1) ;; *) echo "[chipseq] pair_cleanup: invalid pair status '$status'" >&2; exit 1 ;; esac
+passing=$(tr '\\n' ' ' < {input[1]})
+LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+for lib in $(printf '%s' "$LIBS" | awk '{for(i=1;i<=NF;i++) print $i}'); do
+    [ -n "$lib" ] || continue
+    case " $passing " in
+        *" $lib "*) ;;
+        *)
+            rm -f "results/bwa/library/{pair_id}.$lib.bam" \\
+                "results/bwa/library/{pair_id}.$lib.sorted.bam" \\
+                "results/bwa/library/{pair_id}.$lib.sorted.bam.bai" \\
+                "results/bwa/library/samtools_stats/{pair_id}.$lib.sorted.bam.stats" \\
+                "results/bwa/library/samtools_stats/{pair_id}.$lib.sorted.bam.flagstat" \\
+                "results/bwa/library/samtools_stats/{pair_id}.$lib.sorted.bam.idxstats" \\
+                "results/bwa/library/log/{pair_id}.$lib.Log.final.out" \\
+                "results/bwa/library/log/{pair_id}.$lib.Log.out" \\
+                "results/bwa/library/log/{pair_id}.$lib.Log.progress.out" \\
+                "results/bwa/library/log/{pair_id}.$lib.SJ.out.tab" \\
+                "results/bwa/library/log/{pair_id}.$lib.bowtie2.log"
+            ;;
+    esac
+done
+if [ "$status" = "0" ]; then
+    rm -f "results/bwa/merged_library/{pair_id}.mLb.sorted.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.mkD.sorted.bam.bai" \\
+        "results/bwa/merged_library/{pair_id}.mLb.flT.sorted.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.flT.name_sorted.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.clN.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam" \\
+        "results/bwa/merged_library/{pair_id}.mLb.clN.sorted.bam.bai" \\
+        "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.mkD.sorted.MarkDuplicates.metrics.txt" \\
+        "results/bwa/merged_library/picard_metrics/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics."* \\
+        "results/bwa/merged_library/picard_metrics/pdf/{pair_id}.mLb.clN.sorted.CollectMultipleMetrics."* \\
+        "results/bwa/merged_library/samtools_stats/{pair_id}.mLb.mkD.sorted.bam."* \\
+        "results/bwa/merged_library/samtools_stats/{pair_id}.mLb.clN.sorted.bam."* \\
+        "results/bwa/merged_library/preseq/{pair_id}.mLb.mkD.lc_extrap.txt" \\
+        "results/bwa/merged_library/preseq/{pair_id}.mLb.mkD.command.log" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.out" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.pdf" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp.Rdata" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp_correlation_mqc.tsv" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp_nsc_mqc.tsv" \\
+        "results/bwa/merged_library/phantompeakqualtools/{pair_id}.spp_rsc_mqc.tsv" \\
+        "results/bwa/merged_library/bigwig/{pair_id}.mLB.clN.bedGraph" \\
+        "results/bwa/merged_library/bigwig/scale/{pair_id}.mLB.clN.scale_factor.txt" \\
+        "results/bwa/merged_library/bigwig/{pair_id}.mLb.clN.bigWig" \\
+        "results/bwa/merged_library/deepTools/plotProfile/{pair_id}.mLb.clN."* \\
+        "results/bwa/merged_library/deepTools/plotFingerprint/{pair_id}.mLb.clN."*
+fi
+printf 'ok\\n' > {output[0]}
+"""
+when = "!config.skip_trimming"
+
+[rules.resources]
+threads = 1
+memory = "6G"
+
+[rules.environment]
+conda = "envs/core.yaml"

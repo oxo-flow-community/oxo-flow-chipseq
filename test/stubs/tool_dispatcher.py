@@ -135,8 +135,36 @@ if TOOL == "trim_galore":
     prefix = fq1[:-len("_1.fastq.gz")]
     shutil.copyfile(fq1, f"{prefix}_1_val_1.fq.gz")
     shutil.copyfile(fq2, f"{prefix}_2_val_2.fq.gz")
-    write(f"{prefix}_1.fastq.gz_trimming_report.txt", "stub trim report\n")
-    write(f"{prefix}_2.fastq.gz_trimming_report.txt", "stub trim report\n")
+    # Emit TrimGalore-shaped reports so the post-trim read-count filter shell
+    # (upstream getTrimGaloreReadsAfterFiltering regexes) can parse them. The
+    # default total is the real gzipped read count; tests inject boundary
+    # counts with STUB_TRIM_TOTAL[_<prefix>] / STUB_TRIM_FILTERED[_<prefix>].
+    key = re.sub(r"[^A-Za-z0-9]", "_", prefix).upper()
+    total = os.environ.get(f"STUB_TRIM_TOTAL_{key}", os.environ.get("STUB_TRIM_TOTAL"))
+    if total is None:
+        total = str(len(read_names(fq2)))
+    filtered = os.environ.get(f"STUB_TRIM_FILTERED_{key}", os.environ.get("STUB_TRIM_FILTERED", "0"))
+    # TrimGalore 0.6.7 paired-end report wording (source lines 1392-1393 and
+    # 2001-2002): each mate report has RUN STATISTICS and the
+    # "sequences processed in total" line, but only the R2 report contains the
+    # pair-length validation line that upstream reads. Emit the real wording so
+    # the parser tests exercise the actual R2 report format.
+    r1_report = (
+        f"\nRUN STATISTICS FOR INPUT FILE: {prefix}_1.fastq.gz\n"
+        "=============================================\n"
+        f"{total} sequences processed in total\n"
+    )
+    r2_report = (
+        f"\nRUN STATISTICS FOR INPUT FILE: {prefix}_2.fastq.gz\n"
+        "=============================================\n"
+        f"{total} sequences processed in total\n"
+        f"Total number of sequences analysed for the sequence pair length validation: {total}\n"
+        "\n"
+        "Number of sequence pairs removed because at least one read was shorter "
+        f"than the length cutoff (20 bp): {filtered} (0.00%)\n"
+    )
+    write(f"{prefix}_1.fastq.gz_trimming_report.txt", r1_report)
+    write(f"{prefix}_2.fastq.gz_trimming_report.txt", r2_report)
     write(f"{prefix}_1_val_1_fastqc.html", "<html>stub</html>\n")
     write(f"{prefix}_2_val_2_fastqc.html", "<html>stub</html>\n")
     write(f"{prefix}_1_val_1_fastqc.zip", "PK\x03\x04stub\n")
@@ -160,7 +188,13 @@ if TOOL == "bwa":
         fq1 = pos[-2] if len(pos) >= 2 else ""
         names = read_names(fq1)
         out = [f"RGHEADER|{rg}"]
-        out += [f"READ\t{n}\tflag=0" for n in names]
+        # Emit paired mapped records with coordinates so downstream samtools
+        # view flag/quality/blacklist filtering (-f 0x1, -L/-U) has realistic
+        # records to select; coordinates stay outside test fixture blacklists.
+        out += [
+            f"READ\t{n}\tflag=1\tmapq=60\tchr=chr1\tstart={60 + (i * 37) % 19000}\tend={110 + (i * 37) % 19000}"
+            for i, n in enumerate(names)
+        ]
         out += ["SECONDARY\tflag=256", "SUPPLEMENTARY\tflag=2048"]
         sys.stdout.write("\n".join(out) + "\n")
         sys.exit(0)
@@ -227,7 +261,7 @@ if TOOL == "samtools":
         sys.exit(0)
     if sub == "sort":
         out = opt_value("-o", None)
-        pos = positionals(skip_values={"-o", "-T", "-@", "-O", "-m", "-l", "--threads"}, argv=rest)
+        pos = positionals(skip_values={"-o", "-T", "-@", "-O", "-m", "-l", "--threads", "--reference"}, argv=rest)
         inp = pos[-1] if pos else "-"
         text = read_text(inp)
         if out and out != "-":
@@ -330,6 +364,11 @@ if TOOL == "preseq":
     log_args()
     if fail_or_noout("preseq"):
         sys.exit(0)
+    # Deterministic first-attempt failure: fail unless the retry's -defects
+    # flag is present (models the upstream task.attempt > 1 -defects branch).
+    if env_flag("preseq", "FAIL_FIRST") and "-defects" not in ARGS:
+        print("stub preseq: first attempt failed (use -defects)", file=sys.stderr)
+        sys.exit(2)
     out = opt_value("-output", "lc_extrap.txt")
     write(out, "TOTAL_READS\tEXPECTED_DISTINCT\n1\t1\n")
     sys.stderr.write("stub preseq log\n")
@@ -344,11 +383,15 @@ if TOOL == "macs3":
     broad = "--broad" in ARGS
     outdir.mkdir(parents=True, exist_ok=True)
     write(outdir / f"{name}_peaks.xls", "chr\tstart\tend\n")
+    # Zero-peak sample mode: empty peak/summit BED(s), non-empty xls summary
+    # (models upstream `peaks.size() > 0` filter path without aborting).
+    key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+    empty = env_flag("macs3", "EMPTY") or os.environ.get(f"STUB_MACS3_EMPTY_{key}") == "1"
     if broad:
-        write(outdir / f"{name}_peaks.broadPeak", "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\n")
+        write(outdir / f"{name}_peaks.broadPeak", "" if empty else "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\n")
     else:
-        write(outdir / f"{name}_peaks.narrowPeak", "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\t5\n")
-        write(outdir / f"{name}_summits.bed", "chr1\t50\t51\tpeak\t5\n")
+        write(outdir / f"{name}_peaks.narrowPeak", "" if empty else "chr1\t10\t90\tpeak\t10\t.\t2.0\t3.0\t4.0\t5\n")
+        write(outdir / f"{name}_summits.bed", "" if empty else "chr1\t50\t51\tpeak\t5\n")
     if "--bdg" in ARGS:
         write(outdir / f"{name}_treat_pileup.bdg", "chr1\t10\t90\t1.0\n")
         write(outdir / f"{name}_control_lambda.bdg", "chr1\t10\t90\t0.5\n")
@@ -436,7 +479,11 @@ if TOOL == "unique-kmers.py":
     if fail_or_noout("unique_kmers"):
         sys.exit(0)
     rep = opt_value("-R", "report.txt")
-    write(rep, "number: 20000\n")
+    # khmer unique-kmers.py writes graphsize_args_report(), whose unique-kmer
+    # line is "number of unique k-mers: \t<count>" (colon, space, tab). The
+    # upstream/port shell parses it with `grep ^number | sed
+    # 's/^.*:.[[:blank:]]//g'`; keep the stub byte-compatible with that.
+    write(rep, "number of unique k-mers: \t20000\n")
     sys.exit(0)
 
 if TOOL == "Rscript":

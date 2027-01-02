@@ -36,18 +36,24 @@ def default_plan_contract():
     s = p["summary"]
     assert s["total_rules"] >= 180, s
     for r in ("qc::fastqc_library_Lb_S1_REP1", "qc::trimgalore_library_Lb_S1_REP1",
+              "qc::trim_filter_S1_REP1", "qc::pair_cleanup_S1_REP1",
               "align::bwa_mem_library_Lb_S1_REP1", "align::mergesamfiles_S1_REP1",
               "align::flagstat_align_library_Lb_S1_REP1", "align::idxstats_align_library_Lb_S1_REP1",
-              "peaks::macs3_callpeak_S1_REP1", "peaks::frip_score_S1_REP1",
+              "peaks::peak_input_gate_S1_REP1", "peaks::macs3_callpeak_S1_REP1",
+              "peaks::frip_score_S1_REP1", "peaks::ip_cleanup_S1_REP1",
               "consensus::annotate_boolean_peaks", "report::igv", "report::multiqc",
               "report::multiqc_workflow_summary"):
         H.assert_runs(p, r)
+    # control-only pairs never enter the peak-input gate / peak cleanup DAG
+    for r in ("peaks::peak_input_gate_C1_REP1", "peaks::ip_cleanup_C1_REP1"):
+        assert r not in H.rule_map(p), r
     for r in ("report::igv_multi", "report::multiqc_multi", "report::igv_narrow",
               "report::multiqc_narrow", "consensus::annotate_boolean_peaks_narrow",
               "consensus::deseq2_qc"):
         H.assert_skips(p, r)
-    # oxo-flow 0.38 resolves `optional` against files on disk at plan time;
-    # none of the required rule-gated producers may be reported as optional-skipped.
+    # oxo-flow >= 0.38.1 credits planned producers for optional inputs (and the
+    # port uses hard inputs anyway); none of the required rule-gated producers
+    # may be reported as optional-skipped.
     assert p.get("optional_skipped") == [], p.get("optional_skipped")
     assert p.get("missing_inputs") == [], p.get("missing_inputs")
     for r in ("tracks::deeptools_plotfingerprint_S1_REP1",
@@ -105,6 +111,7 @@ def multilibrary_provenance_plan():
     mqc = H.run_rule(p, "report::multiqc")
     assert any("results/fastqc/zips/S1_REP1.Lb2_1_fastqc.zip" in i for i in mqc["inputs_expanded"])
     assert any("results/bwa/library/samtools_stats/S1_REP1.Lb2.sorted.bam.stats" in i for i in mqc["inputs_expanded"])
+    assert any("results/trimgalore/qc/S1_REP1.peak_cleanup_broad.txt" in i for i in mqc["inputs_expanded"])
     assert not [n for n in H.rule_map(p) if n.startswith("report::igv_library_")]
 
 
@@ -113,7 +120,10 @@ def skip_matrix_keeps_dependents_runnable():
     cases = {
         "skip_fastqc": ("skip", ["qc::fastqc_library_Lb_S1_REP1"]),
         "skip_qc": ("skip", ["qc::fastqc_library_Lb_S1_REP1"]),
-        "skip_trimming": ("skip", ["qc::trimgalore_library_Lb_S1_REP1"]),
+        "skip_trimming": ("skip", ["qc::trimgalore_library_Lb_S1_REP1",
+                                   "qc::trim_filter_S1_REP1",
+                                   "qc::pair_cleanup_S1_REP1",
+                                   "peaks::peak_input_gate_S1_REP1"]),
         "skip_picard_metrics": ("skip", ["filter::picard_collectmultiplemetrics_S1_REP1"]),
         "skip_preseq": ("skip", ["filter::preseq_S1_REP1"]),
         "skip_spp": ("skip", ["filter::phantompeakqualtools_S1_REP1",
@@ -149,6 +159,14 @@ def skip_matrix_keeps_dependents_runnable():
             cmd = H.run_rule(p, "align::bwa_mem_library_Lb_S1_REP1")["command"]
             assert 'if [ "true" = "true" ]' in cmd
             assert 'RAW1="test/fixtures/raw/S1_REP1_R1.fastq.gz"' in cmd
+            # ip_cleanup now runs under skip_trimming without requiring the
+            # skipped peak_input_gate marker, so zero-peak reruns clear stale
+            # per-sample annotation/MultiQC outputs.
+            H.assert_runs(p, "peaks::ip_cleanup_S1_REP1")
+            cleanup = H.run_rule(p, "peaks::ip_cleanup_S1_REP1")
+            assert 'if [ "true" = "true" ]' in cleanup["command"]
+            assert any("assets/multiqc/peak_count_header.txt" in i
+                       for i in cleanup["inputs_expanded"])
         if flag == "skip_consensus_peaks":
             igv_cmd = H.run_rule(p, "report::igv")["command"]
             assert '[ "true" != "true" ]' in igv_cmd
@@ -182,8 +200,10 @@ def narrow_and_multiantibody_plan():
                   "peaks::frip_score_narrow_S1_REP1",
                   "peaks::homer_annotatepeaks_narrow_S1_REP1",
                   "peaks::multiqc_custom_peaks_narrow_S1_REP1",
+                  "peaks::ip_cleanup_narrow_S1_REP1",
                   "report::igv_narrow", "report::multiqc_narrow",
                   "align::bwa_mem_library_Lb_S1_REP1")
+    assert "peaks::ip_cleanup_S1_REP1" not in H.rule_map(p)
     assert p.get("optional_skipped") == [], p.get("optional_skipped")
     for r in ("peaks::macs3_callpeak_S1_REP1", "report::igv", "report::multiqc"):
         assert_not_run(p, r)
@@ -524,8 +544,11 @@ def save_macs_pileup_plan():
 
 @test
 def clean_tree_optional_semantics_mutation():
-    """Re-introducing `optional = true` on a planned-producer consumer must
-    make the clean-tree 0.38 plan skip it again; the fixed tree keeps it run."""
+    """oxo-flow >= 0.38.1 credits planned producers for optional inputs: the
+    optional-gated MACS3 consumer (downstream of the optional alignment/filter
+    skip chain) still runs on a clean tree.  A real gate mutation (flipping the
+    broad `when` condition) must still make the plan skip the rule, and the
+    fixed tree runs it."""
     import shutil, tempfile
     with tempfile.TemporaryDirectory(prefix="chip-optional-mut-") as tmp:
         shadow = Path(tmp) / "wf"
@@ -538,14 +561,11 @@ def clean_tree_optional_semantics_mutation():
         shutil.copytree(H.ROOT / "modules", mods)
         peaks = mods / "peaks.oxoflow"
         text = peaks.read_text(encoding="utf-8")
-        old_block = (
-            'output = [\n'
-            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.broadPeak",\n'
-            '    "results/bwa/merged_library/macs3/broad_peak/{pair_id}_peaks.xls",\n'
-            ']\n'
-        )
-        assert text.count(old_block) == 1
-        peaks.write_text(text.replace(old_block, old_block + "optional = true\n", 1), encoding="utf-8")
+        # The broad MACS3 consumer itself now carries optional = true so the
+        # optional alignment/filter skip chain propagates through it.
+        macs3_block = text.split('name = "macs3_callpeak"', 1)[1].split("[[rules]]", 1)[0]
+        assert "optional = true" in macs3_block
+        opt_text = text
         proc = H.subprocess.run(
             [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"],
             cwd=shadow, capture_output=True, text=True, timeout=180,
@@ -553,9 +573,48 @@ def clean_tree_optional_semantics_mutation():
         assert proc.returncode == 0, proc.stderr[-3000:]
         mut_plan = json.loads(proc.stdout)
         mut_rules = H.rule_map(mut_plan)
-        assert mut_rules["peaks::macs3_callpeak_S1_REP1"]["status"] == "skip", mut_rules["peaks::macs3_callpeak_S1_REP1"]
-        assert any(x["rule"] == "peaks::macs3_callpeak_S1_REP1"
-                   for x in mut_plan.get("optional_skipped", [])), mut_plan.get("optional_skipped")
+        # 0.38.1 semantics: the planned producer is credited, so optional=true
+        # does NOT optional-skip the rule on a clean tree.
+        assert mut_rules["peaks::macs3_callpeak_S1_REP1"]["status"] == "run", mut_rules["peaks::macs3_callpeak_S1_REP1"]
+        assert not any(x["rule"] == "peaks::macs3_callpeak_S1_REP1"
+                       for x in mut_plan.get("optional_skipped", [])), mut_plan.get("optional_skipped")
+        # Gate mutation (negative control): flipping !config.narrow_peak to
+        # config.narrow_peak makes the broad branch skip. Broad-peak consumers
+        # are switched off in this probe so the mutated producer has no active
+        # expand_inputs consumer that would fail plan validation.
+        extra = [
+            "--arg", "skip_peak_qc=true", "--arg", "skip_peak_annotation=true",
+            "--arg", "skip_consensus_peaks=true", "--arg", "skip_igv=true",
+            "--arg", "skip_multiqc=true",
+        ]
+        proc = H.subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"] + extra,
+            cwd=shadow, capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        baseline_extra = H.rule_map(json.loads(proc.stdout))
+        assert baseline_extra["peaks::macs3_callpeak_S1_REP1"]["status"] == "run", \
+            baseline_extra["peaks::macs3_callpeak_S1_REP1"]
+        old_gate = "when = \"!config.narrow_peak && wildcard.control != ''\""
+        # The broad MACS3 and FRiP rules share this exact gate text; mutate
+        # the first occurrence (macs3_callpeak, which precedes frip_score).
+        assert opt_text.count(old_gate) >= 1
+        bad_gate = old_gate.replace('"!config.narrow_peak', '"config.narrow_peak', 1)
+        peaks.write_text(opt_text.replace(old_gate, bad_gate, 1), encoding="utf-8")
+        proc = H.subprocess.run(
+            [H.OXO, "dry-run", "main.oxoflow", "--rerun", "--json"] + extra,
+            cwd=shadow, capture_output=True, text=True, timeout=180,
+        )
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        gate_plan = json.loads(proc.stdout)
+        gate_rules = H.rule_map(gate_plan)
+        # The engine prunes a when-false rule with all consumers disabled; it
+        # must not be scheduled for execution (and if listed, must be skip).
+        assert ("peaks::macs3_callpeak_S1_REP1" not in gate_rules
+                or gate_rules["peaks::macs3_callpeak_S1_REP1"]["status"] == "skip"), \
+            gate_rules.get("peaks::macs3_callpeak_S1_REP1")
+        assert all("macs3_callpeak_S1_REP1" not in str(x)
+                   for x in gate_plan.get("execution_order", [])), gate_plan.get("execution_order", [])[:5]
         # fixed tree runs the same rule on the clean tree
         fixed = _plan()
         assert H.rule_map(fixed)["peaks::macs3_callpeak_S1_REP1"]["status"] == "run"
@@ -581,8 +640,31 @@ def static_contracts():
         for env_rel in re.findall(r'^conda\s*=\s*"([^"]+)"', text, re.M):
             assert (H.ROOT / env_rel).exists(), (mod.name, env_rel)
     meta = json.loads((H.ROOT / "metadata.json").read_text(encoding="utf-8"))
-    assert meta["rule_count"] == rule_count == 84, (meta["rule_count"], rule_count)
-    assert meta["installation"]["engine"] == "oxo-flow >= 0.38.0"
+    assert meta["rule_count"] == rule_count == 93, (meta["rule_count"], rule_count)
+    assert meta["installation"]["engine"] == "oxo-flow >= 0.38.1"
+    # metadata.json scope must enumerate every rule defined in main/modules
+    # (including the aggregate/per-antibody peak gates); registry tooling
+    # consumes scope, so a count-only check would let it drift silently.
+    rule_names = []
+    src_paths = [H.ROOT / "main.oxoflow"] + sorted((H.ROOT / "modules").glob("*.oxoflow"))
+    for path in src_paths:
+        if path.name.startswith("._"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for block in re.split(r"(?m)^\[\[rules\]\]\s*$", text)[1:]:
+            m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+            assert m, f"rule block without name in {path.name}"
+            rule_names.append(m.group(1))
+    scope = meta["scope"]
+    assert len(scope) == len(set(scope)) == len(rule_names) == meta["rule_count"], (
+        len(scope), len(set(scope)), len(rule_names), meta["rule_count"])
+    assert scope == sorted(scope), "metadata.json scope must stay sorted"
+    assert set(scope) == set(rule_names), (
+        "metadata.json scope mismatch; missing=%s extra=%s" % (
+            sorted(set(rule_names) - set(scope)), sorted(set(scope) - set(rule_names))))
+    for gate_name in ("peak_aggregate_gate", "peak_aggregate_gate_narrow",
+                      "peak_consensus_gate_multi", "peak_consensus_gate_multi_narrow"):
+        assert gate_name in scope
     # every declared env spec exists and pins every non-pip dependency
     for spec in sorted((H.ROOT / "envs").glob("*.yaml")):
         if spec.name.startswith("._"):

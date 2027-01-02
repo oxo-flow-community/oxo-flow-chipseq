@@ -12,7 +12,7 @@
     "license": "MIT"
   },
   "created": "2026-08-15",
-  "updated": "2026-12-22",
+  "updated": "2027-01-02",
   "domain": "genomics",
   "tags": [
     "chip-seq",
@@ -70,6 +70,8 @@
     "index_align",
     "index_filter",
     "index_markdup",
+    "ip_cleanup",
+    "ip_cleanup_narrow",
     "khmer",
     "macs3_callpeak",
     "macs3_callpeak_narrow",
@@ -87,6 +89,12 @@
     "multiqc_narrow",
     "multiqc_narrow_multi",
     "multiqc_workflow_summary",
+    "pair_cleanup",
+    "peak_aggregate_gate",
+    "peak_aggregate_gate_narrow",
+    "peak_consensus_gate_multi",
+    "peak_consensus_gate_multi_narrow",
+    "peak_input_gate",
     "phantompeakqualtools",
     "picard_collectmultiplemetrics",
     "plot_homer_annotatepeaks",
@@ -106,6 +114,7 @@
     "subread_featurecounts_multi",
     "subread_featurecounts_narrow",
     "subread_featurecounts_narrow_multi",
+    "trim_filter",
     "trimgalore",
     "ucsc_bedgraphtobigwig"
   ],
@@ -115,7 +124,7 @@
     "prepare_genome / samplesheet_check — compressed-reference GUNZIP + UNTAR/UNTARFILES convenience (bwa/bowtie2/star index tarballs + chromap index tarball), GFFREAD (GFF3 -> GTF) and samplesheet validation/staging (Nextflow plumbing; the port consumes pre-built plain reference files). The index/chrom-sizes generation steps are ported as gated rules: GTF2BED (make_gene_bed), GENOME_BLACKLIST_REGIONS (make_blacklist_regions), CUSTOM_GETCHROMSIZES (make_chrom_sizes), BWA_INDEX (make_bwa_index), BOWTIE2_BUILD (make_bowtie2_index), CHROMAP_INDEX (make_chromap_index) and STAR_GENOMEGENERATE (make_star_index)",
     "save_reference / save_trimmed / save_unaligned publish branches — the port always keeps intermediates (behaves as save_align_intermeds=true); upstream 2.1.0 has no save_mapped / save_tracks params. save_macs_pileup is ported (conditional pileup .bdg publication in both macs3 rules)"
   ],
-  "rule_count": 84,
+  "rule_count": 93,
   "tools": [
     "fastqc",
     "trim-galore",
@@ -142,10 +151,10 @@
   ],
   "description": "ChIP-seq peak calling, QC and differential analysis for paired-end reads: FastQC and Trim Galore read QC, BWA-MEM (default), Bowtie2, Chromap or STAR alignment, library merge and Picard mark-duplicates, BAMTools blacklist/orphan filtering, preseq and phantompeakqualtools complexity QC, bigWig tracks, deepTools QC plots, MACS3 broad/narrow peak calling with input controls, HOMER annotation, FRiP scoring, consensus peaks with featureCounts/DESeq2 QC, an IGV session and MultiQC. Per-library inputs, optional multi-antibody consensus and gated reference/index builders are configurable. Equivalent analysis steps with pinned conda environments, invoked through oxo-flow; see README Fidelity and Known divergences for pinned version differences from upstream (e.g. bwa 0.7.17 vs 0.7.18, samtools 1.17 vs upstream 1.20/1.15.1 chains, preseq 3.2.0 vs 3.1.2).",
   "installation": {
-    "engine": "oxo-flow >= 0.38.0",
+    "engine": "oxo-flow >= 0.38.1",
     "toolchain": "conda environments (envs/*.yaml, direct dependencies version-pinned; see README Fidelity and Known divergences); conda or mamba required; oxo-flow auto-creates content-addressed envs on first use; no containers required",
     "requirements": [
-      "genome FASTA (fasta) and its FASTA index (fai; required on the default path: align::markduplicates and filter::picard_collectmultiplemetrics declare it as a hard input, and make_star_index uses it; derive with make_chrom_sizes=true)",
+      "genome FASTA (fasta) and its FASTA index (fai; required on the default path as a hard input of the non-optional tracks::khmer and report::multiqc_workflow_summary rules; also declared by the optional Picard rules align::markduplicates and filter::picard_collectmultiplemetrics and used by make_star_index; derive with make_chrom_sizes=true)",
       "annotation GTF (gtf)",
       "gene-body regions BED, derived upstream via GTF2BED (gene_bed, or derive with make_gene_bed=true)",
       "chromosome sizes file (chrom_sizes, or derive with make_chrom_sizes=true)",
